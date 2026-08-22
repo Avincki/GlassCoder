@@ -1363,13 +1363,36 @@ it describes.
         </p>
         <pre><code>- `Acme.Billing` — sibling repository. No documentation generated for it.</code></pre>
         <p>
-          One fixed string remains above it: the <b>&ldquo;Finding out about a file&rdquo;</b>
-          rule always names <em>this</em> repository&rsquo;s <code>docs/llms/</code>, whether or
-          not the main-repo documentation pass ever ran. On a project whose source GlassCoder is
-          writing, that pass is usually off (<a href="#workflow">§3</a>, step 2) and the line
-          points at nothing. It costs a worker at most one failed retrieval, and the profile is
-          otherwise silent about a tree that does not exist — but it is the one claim in the file
-          still made without evidence. See <a href="#status">§6.2</a>.
+          The <b>&ldquo;Finding out about a file&rdquo;</b> rule above it is conditional for the
+          same reason. It is emitted only when the main-repo documentation pass actually produced
+          modules — which on a project whose source GlassCoder is writing it usually has not
+          (<a href="#workflow">§3</a>, step 2). Three shapes come out of it:
+        </p>
+        <div class="scroller">
+          <table class="doc">
+            <thead><tr><th>Documented</th><th>What the profile says</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>this repository</td>
+                <td>the mirror rule for <code>docs/llms/</code>, as above</td>
+              </tr>
+              <tr>
+                <td>only a sibling</td>
+                <td><em>&ldquo;This repository&rsquo;s source has no generated
+                    documentation&rdquo;</em>, then the retrieval discipline; the mirror rule
+                    lives on the sibling&rsquo;s own line</td>
+              </tr>
+              <tr>
+                <td>nothing</td>
+                <td>the section is dropped entirely — no tree, no rule about one</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Both sections read the same resolution, so the profile cannot announce documentation in
+          one place that it declines to point at in the other. Nothing in FILE 8 now names a
+          documentation path that the run did not produce.
         </p>
       </div>
 
@@ -1701,12 +1724,13 @@ glasscoder help        <span class="c">// the cheapest launchable verb; prints i
                   an empty walk, and matching locations to siblings by path rather than order</td>
             </tr>
             <tr>
-              <td>The main-repo path rule is still emitted unconditionally</td>
+              <td><s>The main-repo path rule is still emitted unconditionally</s>
+                  <span class="pill pass">fixed</span></td>
               <td class="m">AgentProfileEmitter.AppendRetrieval</td>
-              <td>one dead pointer when the main-repo documentation pass was off, which on this
-                  workflow is the normal case</td>
-              <td>the same treatment: the emitter would need to know whether that pass produced
-                  anything, which the call site knows and does not pass</td>
+              <td>nothing — the rule is gated on the documented modules the call site now
+                  passes (<a href="#artifacts">§4.1</a>)</td>
+              <td>done; the section renders three ways and drops out entirely when there is no
+                  tree to retrieve from</td>
             </tr>
             <tr>
               <td>Module D never sees the documentation it is planning against</td>
