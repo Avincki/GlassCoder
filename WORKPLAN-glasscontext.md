@@ -16,12 +16,16 @@
      Updated 2026-08-22: the format grew a second level. A task is the human
      unit and keeps its hour estimate; a subtask is what one run accomplishes
      and carries the step budget, the slug and the oracle. Task 78 now covers
-     v2.1 on both sides (GlassContext 493e6f5, GlassCoder 3cff2fd). This plan
-     itself is still written at one level, which is legal — v2.1 reads v1 and
-     v2 unchanged, and a task small enough to be one run is its own runnable
-     unit. Several tasks below are not: see the note under task 79. -->
+     v2.1 on both sides (GlassContext 493e6f5, GlassCoder 3cff2fd).
+
+     The three tasks that were several runs' work written as one — 78, 79 and
+     84 — are now split. The rest are one run each and stay undecomposed, which
+     is what a task small enough to run should look like: it carries the slug,
+     the budget and the oracle itself and has no subtasks at all. -->
 
 **Total estimated time:** 52h (~6.5d)
+
+**Total agent steps:** ~184
 
 ### The contract
 
@@ -74,34 +78,64 @@ is the wrong file.
 
 - [ ] **Estimated time:** 1.5d
 
-**Target files:** `src/GlassCoder.Core/Planning/Workplan.cs`, `tests/GlassCoder.Core.Tests/WorkplanReaderTests.cs`, `tests/GlassCoder.Core.Tests/WorkplanSubtaskTests.cs`
-
 **Oracle:** `dotnet test --filter Workplan`
 
-A reader for the format, separate from anything that executes it. Per **task**
-(`##`) it must recover the slug from the marker comment, the title from its
-heading, the checkbox state, the hour estimate and optional `**Steps:** ~N`, the
-optional `**Target files:**` list, the optional `**Oracle:**` command, and the
-description body up to the first subtask.
+A reader for the format, separate from anything that executes it. The task-level
+oracle above spans both subtasks and is the acceptance check for the whole; each
+subtask below is graded by its own.
 
-Per **subtask** (`###`, numbered `N.M`) it must recover the same fields except
-the hour estimate, which a subtask does not have: its checkbox line is
-`- [ ] **Steps:** ~N` and its budget is the only size it carries. A subtask is
-what one run accomplishes, so its slug and its oracle — not its parent's — are
-what a run is recorded against and graded by. `Workplan.RunnableUnits()` is that
-level: subtasks where a task has them, the task itself where it does not.
+Round-trip is the property that matters at both levels: parse a plan, re-render
+it, and get the same bytes. GlassContext has the mirror-image tests; port its
+fixtures rather than inventing new ones, so the two sides cannot drift into
+disagreeing about a format whose disagreements are silent.
 
-Tolerate v1 and v2 — no slug, no oracle, no subtasks — because the plans in this
-repository are v1 today. When a unit has no slug, derive one from the title the
-way `Workplan.Slugify` does (lowercase, non-alphanumeric to hyphens, collapse,
-trim, cap at 48 characters), so the join key exists either way.
+### 78.1 Read and round-trip the task level
 
-Round-trip is the test that matters: parse a plan, re-render it, and get the same
-bytes — including heading numbers at both levels, which are put back as they were
-found rather than renumbered. GlassContext has the mirror-image tests in
-`WorkplanFormatV2Tests` and `WorkplanSubtaskTests`; port the fixtures rather than
-inventing new ones, so the two sides cannot drift into disagreeing about the
-format.
+<!-- task:read-task-level -->
+
+- [ ] **Steps:** ~22
+
+**Target files:** `src/GlassCoder.Core/Planning/Workplan.cs`, `tests/GlassCoder.Core.Tests/WorkplanReaderTests.cs`
+
+**Oracle:** `dotnet test --filter WorkplanReaderTests`
+
+Per task (`##`): the slug from the marker comment, the title from its heading,
+the checkbox state, the hour estimate and optional `**Steps:** ~N`, the optional
+`**Target files:**` list, the optional `**Oracle:**` command, and the description
+body. First slug wins, so a plan that quotes another task's marker in its own
+prose still reads correctly.
+
+Tolerate v1 — no slug, no oracle — because the plans in this repository are v1
+today; derive the slug from the title the way `Workplan.Slugify` does, so the
+join key exists either way. Keep the preamble, the heading numbers and the line
+endings verbatim: this reader is handed documents it did not write, and a round
+trip that is faithful except for a byte is not one. `Tick` edits a single
+checkbox character rather than re-rendering, for the same reason.
+
+### 78.2 Read the subtask level
+
+<!-- task:read-subtask-level -->
+
+- [ ] **Steps:** ~24
+
+**Target files:** `src/GlassCoder.Core/Planning/Workplan.cs`, `tests/GlassCoder.Core.Tests/WorkplanSubtaskTests.cs`
+
+**Oracle:** `dotnet test --filter WorkplanSubtaskTests`
+
+Per subtask (`###`, numbered `N.M`): the same fields except the hour estimate,
+which a subtask does not have. Its checkbox line is `- [ ] **Steps:** ~N` and its
+budget is the only size it carries. Field lines belong to the innermost open
+block, so a subtask's slug and oracle are its own and never its parent's.
+
+`Workplan.RunnableUnits()` is the level a run happens at: subtasks where a task
+has them, the task itself where it does not. `Tick` finds a subtask's box by a
+different pattern from a task's, so a passing subtask cannot tick its parent.
+
+A `###` heading opens a subtask only when it declares one — a slug marker, or a
+checkbox line that is a checkbox and nothing else. Hand-written plans use `###`
+for section headings, including this one; promoting `### Acceptance` to a subtask
+would hand the runner a unit with no oracle to run and then report as needing a
+human decision.
 
 ## 79. A workplan runner in the console host
 
@@ -109,42 +143,60 @@ format.
 
 - [ ] **Estimated time:** 1.5d
 
-**Target files:** `src/GlassCoder.Host/Program.cs`, `src/GlassCoder.Host/CommandLine.cs`, `src/GlassCoder.Core/Planning/WorkplanRunner.cs`
+Executing a plan, split from reading one. No task-level oracle: the two
+subtasks below are graded by different classes, and a third filter spanning both
+would only tick a box neither of them earned.
 
-**Oracle:** `dotnet test --filter WorkplanRunnerTests`
+### 79.1 A workplan verb on the command line
+
+<!-- task:workplan-verb -->
+
+- [ ] **Steps:** ~10
+
+**Target files:** `src/GlassCoder.Host/CommandLine.cs`, `src/GlassCoder.Host/Program.cs`, `tests/GlassCoder.Core.Tests/WorkplanCommandLineTests.cs`
+
+**Oracle:** `dotnet test --filter WorkplanCommandLineTests`
 
 A `workplan` verb beside `run`, `suite`, `fixtures` and `ablate`:
 `glasscoder workplan --plan WORKPLAN.md [--repo <path>] [--config <path>]`.
+It takes the same `--repo` and `--config` as every other verb, is refused before
+anything starts when `--plan` is missing, and appears in the usage text without
+disturbing the verbs already there.
 
-For each unchecked **runnable unit** in order, issue an `AgentRunRequest` with
+Exit codes follow `HostExitCode` — `0` when every unit passed, `1` when one did
+not, `3` when a limit stopped one. Unticked work is not success, whatever the
+reason.
+
+### 79.2 Run the unticked units and tick on verified completion
+
+<!-- task:run-and-tick-units -->
+
+- [ ] **Steps:** ~26
+
+**Target files:** `src/GlassCoder.Core/Planning/WorkplanRunner.cs`, `tests/GlassCoder.Core.Tests/WorkplanRunnerTests.cs`
+
+**Oracle:** `dotnet test --filter WorkplanRunnerTests`
+
+For each unticked **runnable unit** in order, issue an `AgentRunRequest` with
 `TaskId = <slug>`, `Goal` = title plus description plus target files, and
-`Attempt` incremented when the same slug is retried. Run the ladder. **Tick the
-checkbox only when verification passed** — the checkbox becomes a record of
-oracle outcomes rather than of the model's opinion, which is the whole reason
-this harness exists. Write the file back the way any other change lands.
+`Attempt` incremented when the same slug is retried — read from `metrics.jsonl`
+rather than from memory, because a retry is a fresh invocation and attempt
+numbers that restarted at 1 would report every unit as solved first try. Run the
+ladder. **Tick the checkbox only when verification passed**: the checkbox becomes
+a record of oracle outcomes rather than of the model's opinion, which is the
+whole reason this harness exists. Nothing but that one character changes in the
+file.
 
 Units and not tasks: a task with subtasks is the human unit and is several runs
 by construction, so running it whole would spend one step budget on all of them
 and grade the lot against whichever oracle was read first. A subtask's goal
-carries its task as labelled framing and asks for the part only. A subtask's
-checkbox is its `**Steps:**` line and a task's is its `**Estimated time:**`
-line, found by different patterns, so a passing subtask can never tick its
-parent.
+carries its task as labelled framing and asks for the part only.
 
-Stop at the first failure: the work is dependency-ordered, so running past a
-failed prerequisite measures nothing. Re-invocation resumes at the first
-unchecked unit, with attempt numbers intact in `metrics.jsonl`.
-
-Exit codes follow `HostExitCode` — `0` when every unit passed, `1` when one did
-not, `3` when a limit stopped one. A unit with no oracle line runs but is
-**never ticked automatically**; report it as needing a human decision.
-
-> Estimated in days and carrying no `**Steps:**` line on purpose: this is
-> several agent runs' worth of work and should not be attempted as one. Under
-> v2.1 that is exactly what a task with subtasks says, and this plan does not
-> write them — so tasks 78, 79 and 84 are the plan's own example of the thing it
-> asks GlassContext to stop emitting. Split them before running any of them
-> through the runner they describe.
+Stop at the first failure — the work is dependency-ordered, so running past a
+failed prerequisite measures nothing — and resume at the first unticked unit on
+re-invocation, because the file on disk is the state. A unit with no oracle line
+runs but is **never ticked automatically**; report it as needing a human
+decision.
 
 ## 80. Honour the per-task oracle as the run's test filter
 
@@ -232,10 +284,6 @@ evidence.
 
 - [ ] **Estimated time:** 1d
 
-**Target files:** `src/GlassCoder.Lab/Suite/`, `config/arm-tutorial-benchmark.json`
-
-**Oracle:** `dotnet test --filter SuiteFixtureTests`
-
 An ordinary workplan executes against a live, moving repository, so its runs
 measure progress rather than comparable capability — keep those out of ablation
 comparisons. GlassContext's Module F tutorial generator is the exception: it
@@ -243,11 +291,63 @@ mines a finished project's history into a from-scratch rebuild plan, and a plan
 that starts from an empty directory starts byte-identical on every arm, exactly
 like a suite fixture.
 
-Run one as a suite entry with per-task oracles, and compare it against the same
-plan under `no-context`. That is a project-scale benchmark generated from a real
-project rather than hand-written — the natural successor to suite-01 through
-suite-08. Depends on 79 and 80; the oracles are what make it a benchmark rather
-than a demo.
+The result is a project-scale benchmark generated from a real project rather than
+hand-written — the natural successor to suite-01 through suite-08. Depends on 79
+and 80; the per-subtask oracles are what make it a benchmark rather than a demo.
+
+No task-level oracle: the class this task previously named, `SuiteFixtureTests`,
+does not exist in this repository. A filter matching nothing runs clean, which is
+the one failure mode that makes an oracle worse than none — the real suite class
+is `TaskSuiteAndAblationTests`, and the subtasks below name what they create.
+
+### 84.1 Materialise a tutorial workplan as a suite fixture
+
+<!-- task:tutorial-fixture -->
+
+- [ ] **Steps:** ~20
+
+**Target files:** `src/GlassCoder.Lab/Suite/`, `tests/GlassCoder.Lab.Tests/TutorialFixtureTests.cs`
+
+**Oracle:** `dotnet test --filter TutorialFixtureTests`
+
+A suite entry whose fixture is an empty directory plus a Module F plan, alongside
+the hand-written ones `TaskSuiteAndAblationTests` already covers. Materialising it
+twice must start from a clean fixture, the way every other fixture does — that
+property is what makes an arm comparable rather than merely repeatable.
+
+Every subtask in the generated plan must carry an oracle, and one that names tests
+the run does not itself write. A rebuild plan mined from a finished project can
+take them from that project; a plan whose agent writes both the implementation and
+the test that grades it measures agreement with itself.
+
+### 84.2 An arm that runs the plan from an empty directory
+
+<!-- task:tutorial-arm -->
+
+- [ ] **Steps:** ~16
+
+**Target files:** `config/arm-tutorial-benchmark.json`, `tests/GlassCoder.Lab.Tests/TutorialArmTests.cs`
+
+**Oracle:** `dotnet test --filter TutorialArmTests`
+
+An arm that changes exactly one lever against the baseline, like every other arm
+in the catalogue, and whose name is unique across it. It drives the fixture from
+84.1 through the workplan runner rather than through a single goal, so what is
+measured is a plan being executed and not a paragraph being pasted.
+
+### 84.3 Run both arms and read the delta
+
+<!-- task:tutorial-benchmark-delta -->
+
+- [ ] **Steps:** ~12
+
+No oracle, deliberately. Running the fixture with the generated context and again
+under `no-context` produces a pass@1 and tokens-to-solve comparison, and a
+comparison is a number a person reads rather than a test that passes. A filter
+invented to tick this box would be measuring nothing.
+
+This is the subtask the other eighty-three exist for. Leave the box unticked until
+someone has read the two arms side by side and written down what they say.
 
 ### Acceptance
 
