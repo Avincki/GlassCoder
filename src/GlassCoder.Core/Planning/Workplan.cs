@@ -4,6 +4,45 @@ using System.Text.RegularExpressions;
 namespace GlassCoder.Core.Planning;
 
 /// <summary>
+/// What the two levels of a workplan have in common - everything a <em>runner</em> needs.
+/// <para>
+/// An identity to record outcomes against, an oracle that decides completion, the files a change
+/// is expected to touch, and a budget in the unit a run is billed in. The human hour estimate is
+/// deliberately absent: it belongs to <see cref="WorkplanTask"/> alone, because it prices a
+/// developer's day and a run is not priced that way.
+/// </para>
+/// </summary>
+public interface IWorkplanUnit
+{
+    /// <summary>The heading text, without its number.</summary>
+    string Title { get; }
+
+    /// <summary>Everything under the unit that is not one of the recognised fields.</summary>
+    string Description { get; }
+
+    /// <summary>The stable identifier from <c>&lt;!-- task:slug --&gt;</c>.</summary>
+    string Slug { get; }
+
+    /// <summary>Files the unit is expected to change. Advisory - the runner never enforces them.</summary>
+    IList<string> TargetFiles { get; }
+
+    /// <summary>The command that decides completion.</summary>
+    string Oracle { get; }
+
+    /// <summary>Rough size in agent steps, when the plan says.</summary>
+    int? Steps { get; }
+
+    /// <summary>Checkbox state, as read from the plan.</summary>
+    bool IsComplete { get; }
+
+    /// <summary>The slug to run under and join metrics on: explicit, else derived from the title.</summary>
+    string EffectiveSlug { get; }
+
+    /// <summary>The <c>--filter</c> expression from <see cref="Oracle"/>, when it carries one.</summary>
+    string? TestFilter { get; }
+}
+
+/// <summary>
 /// One task in a workplan, in the format GlassContext emits (workplan task 78).
 /// <para>
 /// The mirror image of GlassContext's own <c>WorkplanTask</c>, deliberately field for field. Two
@@ -11,16 +50,31 @@ namespace GlassCoder.Core.Planning;
 /// and the disagreement is silent - so the fixtures in <c>WorkplanReaderTests</c> are ported from
 /// its <c>WorkplanFormatV2Tests</c> rather than written afresh.
 /// </para>
+/// <para>
+/// Format v2.1 adds <see cref="Subtasks"/>. A task is the human unit and keeps the hour estimate;
+/// a subtask is what one run accomplishes and carries the step budget, the slug and the oracle. A
+/// task with subtasks is therefore not something this harness runs - its subtasks are. See
+/// <see cref="Workplan.RunnableUnits"/>, which is what the runner iterates.
+/// </para>
 /// </summary>
-public sealed class WorkplanTask
+public sealed class WorkplanTask : IWorkplanUnit
 {
     /// <summary>The heading text, without its number.</summary>
     public string Title { get; set; } = string.Empty;
 
-    /// <summary>Everything under the task that is not one of the recognised fields.</summary>
+    /// <summary>
+    /// Everything under the task that is not one of the recognised fields, up to its first
+    /// subtask.
+    /// </summary>
     public string Description { get; set; } = string.Empty;
 
-    /// <summary>The human estimate, as written - <c>2h</c>, <c>0.5d</c>.</summary>
+    /// <summary>
+    /// The human estimate, as written - <c>2h</c>, <c>0.5d</c>.
+    /// <para>
+    /// The unit a developer and a ticket tracker read, and the one unit this harness cannot use.
+    /// It does not convert into <see cref="Steps"/>: hours price a day, steps price a run.
+    /// </para>
+    /// </summary>
     public string EstimatedTime { get; set; } = string.Empty;
 
     /// <summary>
@@ -47,6 +101,15 @@ public sealed class WorkplanTask
     /// <summary>Rough size in agent steps, when the plan says. Human hours and steps do not convert.</summary>
     public int? Steps { get; set; }
 
+    /// <summary>
+    /// The agent-sized units this task decomposes into, in plan order.
+    /// <para>
+    /// Empty when the task is already one run's worth of work, in which case the task is itself
+    /// the runnable unit and format v2 applies unchanged.
+    /// </para>
+    /// </summary>
+    public IList<WorkplanSubtask> Subtasks { get; set; } = [];
+
     /// <summary>Checkbox state, as read from the plan.</summary>
     public bool IsComplete { get; set; }
 
@@ -61,6 +124,9 @@ public sealed class WorkplanTask
     /// </summary>
     public int? Number { get; set; }
 
+    /// <summary>Whether this task delegates its runnable work to subtasks.</summary>
+    public bool HasSubtasks => Subtasks.Count > 0;
+
     /// <summary>The slug to run under and join metrics on: explicit, else derived from the title.</summary>
     public string EffectiveSlug =>
         string.IsNullOrWhiteSpace(Slug) ? Workplan.Slugify(Title) : Slug.Trim();
@@ -74,25 +140,78 @@ public sealed class WorkplanTask
     /// supervises can edit.
     /// </para>
     /// </summary>
-    public string? TestFilter
-    {
-        get
-        {
-            if (string.IsNullOrWhiteSpace(Oracle))
-            {
-                return null;
-            }
+    public string? TestFilter => Workplan.FilterFrom(Oracle);
+}
 
-            Match match = Workplan.FilterPattern().Match(Oracle);
-            if (!match.Success)
-            {
-                return null;
-            }
+/// <summary>
+/// One agent-sized slice of a task - the unit this harness actually runs (format v2.1).
+/// <para>
+/// A subtask carries no hour estimate, and the omission is the point. It is budgeted in steps
+/// against one run's ceiling, and it carries its own slug and its own oracle so the run can be
+/// joined to its metrics and its checkbox gated on ground truth rather than on the model's
+/// opinion of its own work.
+/// </para>
+/// </summary>
+public sealed class WorkplanSubtask : IWorkplanUnit
+{
+    /// <summary>The heading text, without its number.</summary>
+    public string Title { get; set; } = string.Empty;
 
-            string value = match.Groups["filter"].Value.Trim().Trim('"', '\'').Trim();
-            return value.Length > 0 ? value : null;
-        }
-    }
+    /// <summary>Everything under the subtask that is not one of the recognised fields.</summary>
+    public string Description { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The stable identifier from <c>&lt;!-- task:slug --&gt;</c>, unique across the whole plan.
+    /// <para>
+    /// Across the plan and not merely within the parent: it is the metrics join key, and two units
+    /// sharing one would merge their run histories into a record of neither.
+    /// </para>
+    /// </summary>
+    public string Slug { get; set; } = string.Empty;
+
+    /// <summary>Files the subtask is expected to change. Advisory - the runner never enforces them.</summary>
+    public IList<string> TargetFiles { get; set; } = [];
+
+    /// <summary>The test filter that decides this subtask. Empty when nothing machine-checkable does.</summary>
+    public string Oracle { get; set; } = string.Empty;
+
+    /// <summary>The run budget, in agent steps. The only size unit a subtask has.</summary>
+    public int? Steps { get; set; }
+
+    /// <summary>Checkbox state, as read from the plan.</summary>
+    public bool IsComplete { get; set; }
+
+    /// <summary>
+    /// The number on the heading as written - <c>1.1</c> - or empty when it had none.
+    /// <para>
+    /// Kept verbatim for the same reason <see cref="WorkplanTask.Number"/> is: this reader is a
+    /// guest in a file somebody else numbered.
+    /// </para>
+    /// </summary>
+    public string Number { get; set; } = string.Empty;
+
+    /// <summary>The slug to run under and join metrics on: explicit, else derived from the title.</summary>
+    public string EffectiveSlug =>
+        string.IsNullOrWhiteSpace(Slug) ? Workplan.Slugify(Title) : Slug.Trim();
+
+    /// <summary>The <c>--filter</c> expression from <see cref="Oracle"/>, when it carries one.</summary>
+    public string? TestFilter => Workplan.FilterFrom(Oracle);
+}
+
+/// <summary>One thing this harness runs, with the task it came from.</summary>
+/// <param name="Unit">The runnable unit: the subtask, or the task when it has none.</param>
+/// <param name="Task">The owning task. The same object as <paramref name="Unit"/> for an undecomposed task.</param>
+/// <param name="Subtask">Null when the task is itself the runnable unit.</param>
+public sealed record RunnableUnit(IWorkplanUnit Unit, WorkplanTask Task, WorkplanSubtask? Subtask)
+{
+    /// <summary>The key this unit's metrics are recorded against.</summary>
+    public string Slug => Unit.EffectiveSlug;
+
+    /// <summary>Whether this unit's checkbox is already ticked.</summary>
+    public bool IsComplete => Unit.IsComplete;
+
+    /// <summary>"Task title - subtask title" for a subtask; the plain title for a task.</summary>
+    public string DisplayTitle => Subtask is null ? Task.Title : $"{Task.Title} - {Subtask.Title}";
 }
 
 /// <summary>
@@ -104,11 +223,21 @@ public sealed class WorkplanTask
 /// </para>
 /// <para>
 /// Tolerant of v1 - no slug, no oracle, no target files - because every plan in this repository is
-/// v1 today, and anything unrecognised stays in the description rather than being dropped.
+/// v1 today, and anything unrecognised stays in the description rather than being dropped. A v2
+/// plan with no subtasks reads exactly as it did before v2.1 was added.
 /// </para>
 /// </summary>
 public sealed partial class Workplan
 {
+    /// <summary>
+    /// The step ceiling of one agent run, and therefore the size of one <see cref="WorkplanSubtask"/>.
+    /// <para>
+    /// Stated here so the reader and the plans it reads agree on what "too big" means. It is never
+    /// the size of a task: a task is the human unit and is routinely several runs.
+    /// </para>
+    /// </summary>
+    public const int MaxStepsPerRun = 30;
+
     /// <summary>The tasks, in the order the plan lists them.</summary>
     public IList<WorkplanTask> Tasks { get; } = [];
 
@@ -141,6 +270,37 @@ public sealed partial class Workplan
     /// </summary>
     public bool EndsWithBlankLine { get; set; } = true;
 
+    /// <summary>
+    /// What this harness would execute, in plan order: each task's subtasks where it has them,
+    /// else the task itself.
+    /// <para>
+    /// The level a run happens at is the level its metrics describe and the level a checkbox
+    /// records. Iterating <see cref="Tasks"/> instead would run a whole human-sized task under its
+    /// first subtask's oracle, which is the failure this level was added to prevent.
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<RunnableUnit> RunnableUnits()
+    {
+        List<RunnableUnit> units = [];
+
+        foreach (WorkplanTask task in Tasks)
+        {
+            if (task.HasSubtasks)
+            {
+                foreach (WorkplanSubtask subtask in task.Subtasks)
+                {
+                    units.Add(new RunnableUnit(subtask, task, subtask));
+                }
+            }
+            else
+            {
+                units.Add(new RunnableUnit(task, task, null));
+            }
+        }
+
+        return units;
+    }
+
     /// <summary>Reads a workplan from Markdown. Never throws on shape; unknown text is description.</summary>
     /// <param name="markdown">The plan's text.</param>
     public static Workplan Parse(string markdown)
@@ -160,21 +320,45 @@ public sealed partial class Workplan
         List<string> preamble = [];
         List<string> description = [];
         WorkplanTask? current = null;
+        WorkplanSubtask? currentSubtask = null;
 
-        void Flush()
+        // Give the accumulated description to whichever block is open, and close a subtask into
+        // its parent. A task's own description is assigned when its first subtask opens, so
+        // closing a subtask afterwards can never overwrite it.
+        void CloseOpenBlock()
         {
-            if (current is null)
-            {
-                return;
-            }
-
-            current.Description = string.Join(plan.NewLine, TrimBlankEdges(description)).Trim();
-            plan.Tasks.Add(current);
+            string text = string.Join(plan.NewLine, TrimBlankEdges(description)).Trim();
             description.Clear();
+
+            if (currentSubtask is not null)
+            {
+                currentSubtask.Description = text;
+                current!.Subtasks.Add(currentSubtask);
+                currentSubtask = null;
+            }
+            else if (current is not null)
+            {
+                current.Description = text;
+            }
         }
 
         foreach (string line in lines)
         {
+            // `###` is tested first. The task pattern requires whitespace after `##` and so cannot
+            // match a `###` line, but reading in this order makes that a stated rule rather than a
+            // property of the regex that a later edit could take away.
+            Match subHeading = SubtaskHeadingPattern().Match(line);
+            if (subHeading.Success && current is not null)
+            {
+                CloseOpenBlock();
+                currentSubtask = new WorkplanSubtask
+                {
+                    Title = subHeading.Groups["title"].Value.Trim(),
+                    Number = subHeading.Groups["number"].Value.Trim(),
+                };
+                continue;
+            }
+
             Match heading = TaskHeadingPattern().Match(line);
             if (heading.Success)
             {
@@ -183,7 +367,12 @@ public sealed partial class Workplan
                     plan.Preamble = string.Join(plan.NewLine, TrimTrailingBlanks(preamble));
                 }
 
-                Flush();
+                CloseOpenBlock();
+                if (current is not null)
+                {
+                    plan.Tasks.Add(current);
+                }
+
                 current = new WorkplanTask
                 {
                     Title = heading.Groups["title"].Value.Trim(),
@@ -198,51 +387,100 @@ public sealed partial class Workplan
                 continue;
             }
 
+            // Field lines belong to the innermost open block.
+            IWorkplanUnit active = currentSubtask ?? (IWorkplanUnit)current;
+
             Match slug = SlugCommentPattern().Match(line);
             if (slug.Success)
             {
                 // First wins. The declaring comment sits directly under the heading; a later match
-                // is prose quoting the marker - and letting that win would repoint the task's whole
+                // is prose quoting the marker - and letting that win would repoint the unit's whole
                 // run history, which is the one thing the slug exists to prevent. GlassContext
                 // learned this in its own commit f2e5531; the rule is copied, not re-derived.
-                if (current.Slug.Length == 0)
+                if (active.Slug.Length == 0)
                 {
-                    current.Slug = slug.Groups["slug"].Value.Trim();
+                    if (currentSubtask is not null)
+                    {
+                        currentSubtask.Slug = slug.Groups["slug"].Value.Trim();
+                    }
+                    else
+                    {
+                        current.Slug = slug.Groups["slug"].Value.Trim();
+                    }
                 }
 
                 continue;
             }
 
-            Match estimate = EstimatePattern().Match(line);
-            if (estimate.Success)
+            if (currentSubtask is null)
             {
-                current.IsComplete = estimate.Groups["mark"].Value.Trim().Length > 0;
-                current.EstimatedTime = estimate.Groups["estimate"].Value.Trim();
-                if (int.TryParse(estimate.Groups["steps"].Value, out int steps))
+                Match estimate = EstimatePattern().Match(line);
+                if (estimate.Success)
                 {
-                    current.Steps = steps;
-                }
+                    current.IsComplete = estimate.Groups["mark"].Value.Trim().Length > 0;
+                    current.EstimatedTime = estimate.Groups["estimate"].Value.Trim();
+                    if (int.TryParse(estimate.Groups["steps"].Value, out int steps))
+                    {
+                        current.Steps = steps;
+                    }
 
-                continue;
+                    continue;
+                }
+            }
+            else
+            {
+                // Only in the header block, before any description has accumulated. A bare `- [ ]`
+                // further down is a list item in the prose, and consuming it would both lose the
+                // line and misreport whether the subtask is done.
+                Match budget = SubtaskBudgetPattern().Match(line);
+                if (budget.Success && description.TrueForAll(string.IsNullOrWhiteSpace))
+                {
+                    currentSubtask.IsComplete = budget.Groups["mark"].Value.Trim().Length > 0;
+                    if (int.TryParse(budget.Groups["steps"].Value, out int subSteps))
+                    {
+                        currentSubtask.Steps = subSteps;
+                    }
+
+                    continue;
+                }
             }
 
             Match oracle = OraclePattern().Match(line);
             if (oracle.Success)
             {
-                current.Oracle = oracle.Groups["oracle"].Value.Trim().Trim('`').Trim();
+                string value = oracle.Groups["oracle"].Value.Trim().Trim('`').Trim();
+                if (currentSubtask is not null)
+                {
+                    currentSubtask.Oracle = value;
+                }
+                else
+                {
+                    current.Oracle = value;
+                }
+
                 continue;
             }
 
             Match targets = TargetFilesPattern().Match(line);
             if (targets.Success)
             {
-                current.TargetFiles =
+                List<string> files =
                 [
                     .. targets.Groups["files"].Value
                         .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         .Select(file => file.Trim().Trim('`').Trim())
                         .Where(file => file.Length > 0),
                 ];
+
+                if (currentSubtask is not null)
+                {
+                    currentSubtask.TargetFiles = files;
+                }
+                else
+                {
+                    current.TargetFiles = files;
+                }
+
                 continue;
             }
 
@@ -254,7 +492,12 @@ public sealed partial class Workplan
             plan.Preamble = string.Join(plan.NewLine, TrimTrailingBlanks(preamble));
         }
 
-        Flush();
+        CloseOpenBlock();
+        if (current is not null)
+        {
+            plan.Tasks.Add(current);
+        }
+
         return plan;
     }
 
@@ -294,23 +537,41 @@ public sealed partial class Workplan
             Line(text, estimate);
             Line(text, string.Empty);
 
-            if (task.TargetFiles.Count > 0)
-            {
-                Line(text, $"**Target files:** {string.Join(", ", task.TargetFiles.Select(file => $"`{file}`"))}");
-                Line(text, string.Empty);
-            }
-
-            if (!string.IsNullOrWhiteSpace(task.Oracle))
-            {
-                Line(text, $"**Oracle:** `{task.Oracle.Trim()}`");
-                Line(text, string.Empty);
-            }
+            AppendTargetsAndOracle(text, task);
 
             Line(text, task.Description);
             Line(text, string.Empty);
+
+            foreach (WorkplanSubtask subtask in task.Subtasks)
+            {
+                Line(text, subtask.Number.Length > 0
+                    ? $"### {subtask.Number} {subtask.Title}"
+                    : $"### {subtask.Title}");
+                Line(text, string.Empty);
+
+                string subSlug = subtask.EffectiveSlug;
+                if (subSlug.Length > 0)
+                {
+                    Line(text, $"<!-- task:{subSlug} -->");
+                    Line(text, string.Empty);
+                }
+
+                // No hour estimate. A subtask is priced in steps and in nothing else.
+                string box = subtask.IsComplete ? "- [x]" : "- [ ]";
+                Line(text, subtask.Steps is { } subSteps ? $"{box} **Steps:** ~{subSteps}" : box);
+                Line(text, string.Empty);
+
+                AppendTargetsAndOracle(text, subtask);
+
+                if (!string.IsNullOrWhiteSpace(subtask.Description))
+                {
+                    Line(text, subtask.Description);
+                    Line(text, string.Empty);
+                }
+            }
         }
 
-        // The last task's closing blank line, dropped when the source did not carry one.
+        // The last block's closing blank line, dropped when the source did not carry one.
         if (!EndsWithBlankLine && Tasks.Count > 0 && text.Length >= NewLine.Length)
         {
             text.Length -= NewLine.Length;
@@ -319,20 +580,40 @@ public sealed partial class Workplan
         return text.ToString();
 
         void Line(StringBuilder builder, string value) => builder.Append(value).Append(NewLine);
+
+        void AppendTargetsAndOracle(StringBuilder builder, IWorkplanUnit unit)
+        {
+            if (unit.TargetFiles.Count > 0)
+            {
+                Line(builder, $"**Target files:** {string.Join(", ", unit.TargetFiles.Select(file => $"`{file}`"))}");
+                Line(builder, string.Empty);
+            }
+
+            if (!string.IsNullOrWhiteSpace(unit.Oracle))
+            {
+                Line(builder, $"**Oracle:** `{unit.Oracle.Trim()}`");
+                Line(builder, string.Empty);
+            }
+        }
     }
 
     /// <summary>
-    /// Ticks one task's checkbox in the plan's own text, changing nothing else.
+    /// Ticks one unit's checkbox in the plan's own text, changing nothing else.
     /// <para>
     /// A line edit rather than a re-render, and the distinction is the whole reason this method
     /// exists beside <see cref="ToMarkdown"/>. Re-rendering would renumber headings, normalise
     /// spacing and rewrite the developer's own formatting every time the harness ticked a box -
     /// a diff nobody asked for, on a file somebody else owns. Ticking touches one character.
     /// </para>
+    /// <para>
+    /// The slug may name either level. A task's box is the <c>**Estimated time:**</c> line and a
+    /// subtask's is its <c>**Steps:**</c> line, so the two are found by different patterns and a
+    /// subtask can never tick its parent by accident.
+    /// </para>
     /// </summary>
     /// <param name="markdown">The plan's current text.</param>
-    /// <param name="slug">The task to tick, by effective slug.</param>
-    /// <returns>The updated text, or the original when the task was not found or already ticked.</returns>
+    /// <param name="slug">The unit to tick, by effective slug.</param>
+    /// <returns>The updated text, or the original when the unit was not found or already ticked.</returns>
     public static string Tick(string markdown, string slug)
     {
         ArgumentNullException.ThrowIfNull(markdown);
@@ -341,55 +622,152 @@ public sealed partial class Workplan
         string newLine = markdown.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         string[] lines = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
 
-        // Walk the same way Parse does, so "which task is this line in" cannot answer differently
+        // Walk the same way Parse does, so "which unit is this line in" cannot answer differently
         // in the two places. Tracking the heading rather than searching for the slug means a plan
-        // whose body quotes another task's marker still ticks the right box.
-        WorkplanTask? current = null;
-        int estimateLine = -1;
+        // whose body quotes another unit's marker still ticks the right box.
+        int checkboxLine = -1;
+
+        string taskTitle = string.Empty;
+        string taskSlug = string.Empty;
+        int taskCheckbox = -1;
+
+        string subtaskTitle = string.Empty;
+        string subtaskSlug = string.Empty;
+        int subtaskCheckbox = -1;
+        bool inSubtask = false;
+        bool subtaskBodyStarted = false;
+
+        void CloseSubtask()
+        {
+            if (inSubtask && checkboxLine < 0 && Matches(subtaskSlug, subtaskTitle, slug))
+            {
+                checkboxLine = subtaskCheckbox;
+            }
+
+            inSubtask = false;
+            subtaskBodyStarted = false;
+            subtaskSlug = string.Empty;
+            subtaskTitle = string.Empty;
+            subtaskCheckbox = -1;
+        }
+
+        void CloseTask()
+        {
+            CloseSubtask();
+
+            if (taskTitle.Length > 0 && checkboxLine < 0 && Matches(taskSlug, taskTitle, slug))
+            {
+                checkboxLine = taskCheckbox;
+            }
+
+            taskSlug = string.Empty;
+            taskTitle = string.Empty;
+            taskCheckbox = -1;
+        }
 
         for (int index = 0; index < lines.Length; index++)
         {
             string line = lines[index];
 
+            if (SubtaskHeadingPattern().Match(line) is { Success: true } subHeading && taskTitle.Length > 0)
+            {
+                CloseSubtask();
+                inSubtask = true;
+                subtaskTitle = subHeading.Groups["title"].Value.Trim();
+                continue;
+            }
+
             if (TaskHeadingPattern().Match(line) is { Success: true } heading)
             {
-                if (Matches(current, slug) && estimateLine >= 0)
+                CloseTask();
+                taskTitle = heading.Groups["title"].Value.Trim();
+                continue;
+            }
+
+            if (taskTitle.Length == 0)
+            {
+                continue;
+            }
+
+            if (SlugCommentPattern().Match(line) is { Success: true } marker)
+            {
+                if (inSubtask)
                 {
-                    break;
+                    if (subtaskSlug.Length == 0)
+                    {
+                        subtaskSlug = marker.Groups["slug"].Value.Trim();
+                    }
+                }
+                else if (taskSlug.Length == 0)
+                {
+                    taskSlug = marker.Groups["slug"].Value.Trim();
                 }
 
-                current = new WorkplanTask { Title = heading.Groups["title"].Value.Trim() };
-                estimateLine = -1;
                 continue;
             }
 
-            if (current is null)
+            if (inSubtask)
             {
+                if (subtaskCheckbox < 0 && !subtaskBodyStarted && SubtaskBudgetPattern().IsMatch(line))
+                {
+                    subtaskCheckbox = index;
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(line))
+                {
+                    subtaskBodyStarted = true;
+                }
+
                 continue;
             }
 
-            if (SlugCommentPattern().Match(line) is { Success: true } marker && current.Slug.Length == 0)
+            if (taskCheckbox < 0 && EstimatePattern().IsMatch(line))
             {
-                current.Slug = marker.Groups["slug"].Value.Trim();
-                continue;
-            }
-
-            if (estimateLine < 0 && EstimatePattern().IsMatch(line))
-            {
-                estimateLine = index;
+                taskCheckbox = index;
             }
         }
 
-        if (!Matches(current, slug) || estimateLine < 0)
+        CloseTask();
+
+        if (checkboxLine < 0)
         {
             return markdown;
         }
 
-        lines[estimateLine] = TickPattern().Replace(lines[estimateLine], "${lead}[x]", 1);
+        lines[checkboxLine] = TickPattern().Replace(lines[checkboxLine], "${lead}[x]", 1);
         return string.Join(newLine, lines);
 
-        static bool Matches(WorkplanTask? task, string slug) =>
-            task is not null && string.Equals(task.EffectiveSlug, slug, StringComparison.OrdinalIgnoreCase);
+        static bool Matches(string unitSlug, string title, string wanted) =>
+            string.Equals(
+                unitSlug.Length > 0 ? unitSlug : Slugify(title),
+                wanted,
+                StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The <c>--filter</c> expression inside an oracle command line, or null when it carries none.
+    /// <para>
+    /// Only the filter is taken, never the whole command. Shared by both levels so a subtask's
+    /// oracle cannot be interpreted more loosely than a task's.
+    /// </para>
+    /// </summary>
+    /// <param name="oracle">The oracle line's value.</param>
+    internal static string? FilterFrom(string oracle)
+    {
+        if (string.IsNullOrWhiteSpace(oracle))
+        {
+            return null;
+        }
+
+        Match match = FilterPattern().Match(oracle);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        string value = match.Groups["filter"].Value.Trim().Trim('"', '\'').Trim();
+        return value.Length > 0 ? value : null;
     }
 
     /// <summary>
@@ -457,6 +835,10 @@ public sealed partial class Workplan
     [GeneratedRegex(@"^##\s+(?:(?<number>\d+)\.\s*)?(?<title>.+?)\s*$")]
     private static partial Regex TaskHeadingPattern();
 
+    /// <summary>`### 7.2 Title` - the `N.M` number is optional, like the task number.</summary>
+    [GeneratedRegex(@"^###\s+(?:(?<number>\d+(?:\.\d+)*)\.?\s+)?(?<title>.+?)\s*$")]
+    private static partial Regex SubtaskHeadingPattern();
+
     [GeneratedRegex(@"<!--\s*task:(?<slug>[A-Za-z0-9._-]+)\s*-->")]
     private static partial Regex SlugCommentPattern();
 
@@ -465,6 +847,12 @@ public sealed partial class Workplan
         @"^\s*[-*]\s*\[(?<mark>[^\]]?)\]\s*\*\*Estimated time:\*\*\s*(?<estimate>[^·|]*?)\s*(?:[·|]\s*\*\*Steps:\*\*\s*~?(?<steps>\d+)\s*)?$",
         RegexOptions.IgnoreCase)]
     private static partial Regex EstimatePattern();
+
+    /// <summary>`- [x] **Steps:** ~8` - a subtask's checkbox, priced in steps and never in hours.</summary>
+    [GeneratedRegex(
+        @"^\s*[-*]\s*\[(?<mark>[^\]]?)\]\s*(?:\*\*Steps:\*\*\s*~?(?<steps>\d+)\s*)?$",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex SubtaskBudgetPattern();
 
     [GeneratedRegex(@"^\s*\*\*Oracle:\*\*\s*(?<oracle>.+?)\s*$", RegexOptions.IgnoreCase)]
     private static partial Regex OraclePattern();

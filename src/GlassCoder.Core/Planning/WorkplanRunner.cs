@@ -42,9 +42,9 @@ public enum WorkplanTaskStatus
     OracleMatchedNothing,
 }
 
-/// <summary>What one task of a plan did.</summary>
-/// <param name="Slug">The task's stable identifier, and the key its metrics are joined on.</param>
-/// <param name="Title">The task's heading.</param>
+/// <summary>What one runnable unit of a plan did.</summary>
+/// <param name="Slug">The unit's stable identifier, and the key its metrics are joined on.</param>
+/// <param name="Title">The unit's heading, prefixed by its task when it is a subtask.</param>
 /// <param name="Status">How it ended.</param>
 /// <param name="Attempt">Which attempt at this slug this run was.</param>
 /// <param name="Detail">One line a person can act on.</param>
@@ -66,11 +66,11 @@ public sealed record WorkplanTaskOutcome(
 }
 
 /// <summary>What a whole invocation did.</summary>
-/// <param name="Outcomes">One per task attempted, in order.</param>
-/// <param name="Remaining">Tasks still unticked after this invocation.</param>
+/// <param name="Outcomes">One per unit attempted, in order.</param>
+/// <param name="Remaining">Runnable units still unticked after this invocation.</param>
 public sealed record WorkplanRunReport(IReadOnlyList<WorkplanTaskOutcome> Outcomes, int Remaining)
 {
-    /// <summary>Whether every task in the plan is now ticked.</summary>
+    /// <summary>Whether every runnable unit in the plan is now ticked.</summary>
     public bool Complete => Remaining == 0;
 
     /// <summary>The task that stopped the invocation, when one did.</summary>
@@ -90,8 +90,13 @@ public sealed record WorkplanRunRequest(string PlanPath)
 }
 
 /// <summary>
-/// Executes a workplan, one task at a time, ticking a checkbox only when the task's own oracle
-/// passed (workplan tasks 79 and 80).
+/// Executes a workplan, one runnable unit at a time, ticking a checkbox only when that unit's own
+/// oracle passed (workplan tasks 79 and 80).
+/// <para>
+/// A unit is a subtask where its task has them and the task itself where it does not. The level
+/// that is run is the level that is budgeted, graded and ticked: a task sized in human days is
+/// several runs, and running it as one would blame its whole step budget on the first subtask.
+/// </para>
 /// <para>
 /// The checkbox is the point. An agent that reports success is reporting an opinion; a named test
 /// that passes is reporting a fact, and the difference between those two is the reason this
@@ -140,11 +145,11 @@ public sealed class WorkplanRunner
     }
 
     /// <summary>
-    /// Runs unticked tasks in order, stopping at the first that does not pass.
+    /// Runs unticked units in order, stopping at the first that does not pass.
     /// <para>
     /// Stopping is not caution, it is arithmetic: the tasks are dependency-ordered, so everything
     /// after a failed prerequisite measures the prerequisite rather than itself. Re-invoking
-    /// resumes at the first unticked task, because the file on disk is the state.
+    /// resumes at the first unticked unit, because the file on disk is the state.
     /// </para>
     /// </summary>
     /// <param name="request">Which plan, and how to run it.</param>
@@ -162,16 +167,19 @@ public sealed class WorkplanRunner
 
         List<WorkplanTaskOutcome> outcomes = [];
 
-        foreach (WorkplanTask task in plan.Tasks)
+        // Runnable units, not tasks. A task with subtasks is the human unit and is several runs by
+        // construction; running it whole would spend one step budget on all of them and grade the
+        // lot against whichever oracle happened to be read first.
+        foreach (RunnableUnit unit in plan.RunnableUnits())
         {
-            if (task.IsComplete)
+            if (unit.IsComplete)
             {
                 continue;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            WorkplanTaskOutcome outcome = await RunTaskAsync(request, task, cancellationToken).ConfigureAwait(false);
+            WorkplanTaskOutcome outcome = await RunTaskAsync(request, unit, cancellationToken).ConfigureAwait(false);
             outcomes.Add(outcome);
             progress?.Report(outcome);
 
@@ -183,7 +191,7 @@ public sealed class WorkplanRunner
             // Re-read rather than hold the text across a run: the agent has just been editing this
             // repository, and the plan is a file in it like any other.
             markdown = await File.ReadAllTextAsync(request.PlanPath, cancellationToken).ConfigureAwait(false);
-            string ticked = Workplan.Tick(markdown, task.Slug.Length > 0 ? task.Slug : task.EffectiveSlug);
+            string ticked = Workplan.Tick(markdown, unit.Slug);
 
             if (!string.Equals(ticked, markdown, StringComparison.Ordinal))
             {
@@ -192,26 +200,28 @@ public sealed class WorkplanRunner
             else
             {
                 _logger.LogWarning(
-                    "Task {Slug} passed but its checkbox could not be found in {Plan}", task.EffectiveSlug, request.PlanPath);
+                    "Unit {Slug} passed but its checkbox could not be found in {Plan}", unit.Slug, request.PlanPath);
             }
         }
 
         string finalText = await File.ReadAllTextAsync(request.PlanPath, cancellationToken).ConfigureAwait(false);
-        int remaining = Workplan.Parse(finalText).Tasks.Count(t => !t.IsComplete);
+        int remaining = Workplan.Parse(finalText).RunnableUnits().Count(unit => !unit.IsComplete);
 
         return new WorkplanRunReport(outcomes, remaining);
     }
 
-    /// <summary>Runs one task and decides, on the oracle's evidence alone, whether it is done.</summary>
+    /// <summary>Runs one unit and decides, on the oracle's evidence alone, whether it is done.</summary>
     private async Task<WorkplanTaskOutcome> RunTaskAsync(
         WorkplanRunRequest request,
-        WorkplanTask task,
+        RunnableUnit unit,
         CancellationToken cancellationToken)
     {
-        string slug = task.EffectiveSlug;
+        IWorkplanUnit task = unit.Unit;
+        string slug = unit.Slug;
+        string title = unit.DisplayTitle;
         int attempt = PriorAttempts(slug) + 1;
 
-        _logger.LogInformation("Workplan task {Slug} starting, attempt {Attempt}", slug, attempt);
+        _logger.LogInformation("Workplan unit {Slug} starting, attempt {Attempt}", slug, attempt);
 
         AgentRunResult run = await _loop.RunAsync(
             new AgentRunRequest
@@ -221,7 +231,7 @@ public sealed class WorkplanRunner
                 // that passed "task-3" would attach this run's metrics to whatever is third next
                 // week.
                 TaskId = slug,
-                Goal = ComposeGoal(task),
+                Goal = ComposeGoal(unit),
                 Attempt = attempt,
                 Role = request.Role,
                 Limits = request.Limits,
@@ -243,10 +253,10 @@ public sealed class WorkplanRunner
             Record(slug, run, oraclePassed: null);
             return new WorkplanTaskOutcome(
                 slug,
-                task.Title,
+                title,
                 WorkplanTaskStatus.LimitStopped,
                 attempt,
-                $"{run.StopReason} after {run.Steps} steps. Raise the budget or split the task.")
+                $"{run.StopReason} after {run.Steps} steps. Raise the budget or split the unit.")
             {
                 Run = run,
             };
@@ -260,11 +270,11 @@ public sealed class WorkplanRunner
             Record(slug, run, oraclePassed: null);
             return new WorkplanTaskOutcome(
                 slug,
-                task.Title,
+                title,
                 WorkplanTaskStatus.NeedsHumanDecision,
                 attempt,
                 string.IsNullOrWhiteSpace(task.Oracle)
-                    ? "The task has no **Oracle:** line, so nothing here can tick it. Review the work and tick it yourself."
+                    ? "This unit has no **Oracle:** line, so nothing here can tick it. Review the work and tick it yourself."
                     : $"The oracle '{task.Oracle}' carries no --filter expression, so no rung could be scoped to it.")
             {
                 Run = run,
@@ -272,7 +282,7 @@ public sealed class WorkplanRunner
         }
 
         VerificationReport report = await _ladder.VerifyAsync(
-            new VerificationRequest(TestFilter: filter, Goal: task.Title, ChangeDescription: task.Description),
+            new VerificationRequest(TestFilter: filter, Goal: title, ChangeDescription: task.Description),
             cancellationToken).ConfigureAwait(false);
 
         RungResult? tests = report.Results.FirstOrDefault(result => result.Rung == VerificationRung.UnitTests);
@@ -282,7 +292,7 @@ public sealed class WorkplanRunner
             Record(slug, run, oraclePassed: false);
             return new WorkplanTaskOutcome(
                 slug,
-                task.Title,
+                title,
                 WorkplanTaskStatus.Failed,
                 attempt,
                 $"The oracle never ran: {report.Summary}")
@@ -300,11 +310,11 @@ public sealed class WorkplanRunner
             Record(slug, run, oraclePassed: false);
             return new WorkplanTaskOutcome(
                 slug,
-                task.Title,
+                title,
                 WorkplanTaskStatus.OracleMatchedNothing,
                 attempt,
                 $"The oracle filter '{filter}' matched no tests. Fix the filter or the tests - " +
-                "a task cannot be ticked by an oracle that checked nothing.")
+                "a unit cannot be ticked by an oracle that checked nothing.")
             {
                 Run = run,
                 Verification = report,
@@ -318,7 +328,7 @@ public sealed class WorkplanRunner
         {
             Record(slug, run, oraclePassed: false);
             return new WorkplanTaskOutcome(
-                slug, task.Title, WorkplanTaskStatus.Failed, attempt, tests.Summary)
+                slug, title, WorkplanTaskStatus.Failed, attempt, tests.Summary)
             {
                 Run = run,
                 Verification = report,
@@ -327,7 +337,7 @@ public sealed class WorkplanRunner
 
         Record(slug, run, oraclePassed: true);
         return new WorkplanTaskOutcome(
-            slug, task.Title, WorkplanTaskStatus.Passed, attempt, tests.Summary)
+            slug, title, WorkplanTaskStatus.Passed, attempt, tests.Summary)
         {
             Run = run,
             Verification = report,
@@ -335,13 +345,36 @@ public sealed class WorkplanRunner
     }
 
     /// <summary>
-    /// The goal one task becomes: what to do, where it is expected to land, and how it will be
-    /// judged. The oracle is included deliberately - an agent told which tests decide the task can
+    /// The goal one unit becomes: what to do, where it is expected to land, and how it will be
+    /// judged. The oracle is included deliberately - an agent told which tests decide the unit can
     /// aim at them, and one that is not is guessing at the target it will be measured against.
+    /// <para>
+    /// A subtask is also given the task it belongs to, because a subtask description is a sentence
+    /// or two and reads as an instruction without a purpose on its own. The parent is framing and
+    /// says so: the run is scored on this subtask's oracle, and an agent that treated the whole
+    /// task as its brief would spend the budget of one run on the work of several.
+    /// </para>
     /// </summary>
-    internal static string ComposeGoal(WorkplanTask task)
+    internal static string ComposeGoal(RunnableUnit unit)
     {
+        ArgumentNullException.ThrowIfNull(unit);
+
+        IWorkplanUnit task = unit.Unit;
         StringBuilder goal = new();
+
+        if (unit.Subtask is not null)
+        {
+            goal.Append("Part of: ").Append(unit.Task.Title.Trim());
+
+            if (!string.IsNullOrWhiteSpace(unit.Task.Description))
+            {
+                goal.AppendLine().Append(unit.Task.Description.Trim());
+            }
+
+            goal.AppendLine().AppendLine()
+                .Append("Do only this part:").AppendLine().AppendLine();
+        }
+
         goal.Append(task.Title.Trim());
 
         if (!string.IsNullOrWhiteSpace(task.Description))
