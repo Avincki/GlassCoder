@@ -76,7 +76,7 @@ is the wrong file.
 
 <!-- task:parse-workplan-v2 -->
 
-- [ ] **Estimated time:** 1.5d
+- [x] **Estimated time:** 1.5d
 
 **Oracle:** `dotnet test --filter Workplan`
 
@@ -93,7 +93,7 @@ disagreeing about a format whose disagreements are silent.
 
 <!-- task:read-task-level -->
 
-- [ ] **Steps:** ~22
+- [x] **Steps:** ~22
 
 **Target files:** `src/GlassCoder.Core/Planning/Workplan.cs`, `tests/GlassCoder.Core.Tests/WorkplanReaderTests.cs`
 
@@ -116,7 +116,7 @@ checkbox character rather than re-rendering, for the same reason.
 
 <!-- task:read-subtask-level -->
 
-- [ ] **Steps:** ~24
+- [x] **Steps:** ~24
 
 **Target files:** `src/GlassCoder.Core/Planning/Workplan.cs`, `tests/GlassCoder.Core.Tests/WorkplanSubtaskTests.cs`
 
@@ -141,7 +141,7 @@ human decision.
 
 <!-- task:workplan-runner -->
 
-- [ ] **Estimated time:** 1.5d
+- [x] **Estimated time:** 1.5d
 
 Executing a plan, split from reading one. No task-level oracle: the two
 subtasks below are graded by different classes, and a third filter spanning both
@@ -151,7 +151,7 @@ would only tick a box neither of them earned.
 
 <!-- task:workplan-verb -->
 
-- [ ] **Steps:** ~10
+- [x] **Steps:** ~10
 
 **Target files:** `src/GlassCoder.Host/CommandLine.cs`, `src/GlassCoder.Host/Program.cs`, `tests/GlassCoder.Core.Tests/WorkplanCommandLineTests.cs`
 
@@ -171,7 +171,7 @@ reason.
 
 <!-- task:run-and-tick-units -->
 
-- [ ] **Steps:** ~26
+- [x] **Steps:** ~26
 
 **Target files:** `src/GlassCoder.Core/Planning/WorkplanRunner.cs`, `tests/GlassCoder.Core.Tests/WorkplanRunnerTests.cs`
 
