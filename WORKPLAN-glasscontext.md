@@ -202,7 +202,7 @@ decision.
 
 <!-- task:oracle-as-test-filter -->
 
-- [ ] **Estimated time:** 0.5d · **Steps:** ~12
+- [x] **Estimated time:** 0.5d · **Steps:** ~12
 
 **Target files:** `src/GlassCoder.Core/Planning/WorkplanRunner.cs`, `src/GlassCoder.Core/Verification/VerificationLadder.cs`
 
