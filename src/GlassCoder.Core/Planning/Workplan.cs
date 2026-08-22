@@ -342,13 +342,15 @@ public sealed partial class Workplan
             }
         }
 
-        foreach (string line in lines)
+        for (int index = 0; index < lines.Length; index++)
         {
+            string line = lines[index];
+
             // `###` is tested first. The task pattern requires whitespace after `##` and so cannot
             // match a `###` line, but reading in this order makes that a stated rule rather than a
             // property of the regex that a later edit could take away.
             Match subHeading = SubtaskHeadingPattern().Match(line);
-            if (subHeading.Success && current is not null)
+            if (subHeading.Success && current is not null && OpensSubtask(lines, index))
             {
                 CloseOpenBlock();
                 currentSubtask = new WorkplanSubtask
@@ -669,7 +671,9 @@ public sealed partial class Workplan
         {
             string line = lines[index];
 
-            if (SubtaskHeadingPattern().Match(line) is { Success: true } subHeading && taskTitle.Length > 0)
+            if (SubtaskHeadingPattern().Match(line) is { Success: true } subHeading &&
+                taskTitle.Length > 0 &&
+                OpensSubtask(lines, index))
             {
                 CloseSubtask();
                 inSubtask = true;
@@ -800,6 +804,39 @@ public sealed partial class Workplan
         const int MaxLength = 48;
 
         return slug.Length > MaxLength ? slug[..MaxLength].TrimEnd('-') : slug;
+    }
+
+    /// <summary>
+    /// Whether a <c>###</c> heading opens a subtask, or is just a section heading in a document
+    /// that happens to use one.
+    /// <para>
+    /// A subtask always carries a checkbox line and usually a slug marker; a prose section
+    /// ("### Acceptance", "### The contract") carries neither, and a checklist item under one
+    /// does not match either — the budget line is a checkbox and nothing else, so
+    /// <c>- [ ] the tests pass</c> is prose while <c>- [ ]</c> is a subtask's box.
+    /// </para>
+    /// <para>
+    /// Worth the lookahead: promoting a prose heading to a subtask hands a runner a unit with no
+    /// oracle, which it would then run and report as needing a human decision. Under-detecting
+    /// costs nothing — the heading stays in the description and round-trips as what it is.
+    /// </para>
+    /// </summary>
+    private static bool OpensSubtask(string[] lines, int index)
+    {
+        for (int i = index + 1; i < lines.Length; i++)
+        {
+            if (lines[i].StartsWith('#'))
+            {
+                return false;   // the next heading, having found nothing
+            }
+
+            if (SlugCommentPattern().IsMatch(lines[i]) || SubtaskBudgetPattern().IsMatch(lines[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static List<string> TrimBlankEdges(List<string> lines)

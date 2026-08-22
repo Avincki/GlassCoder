@@ -461,8 +461,8 @@
         write to and produces the context a coding agent needs before it can write anything:
         a root <code>CLAUDE.md</code> for Claude Code, a budgeted <code>CLAUDE.agent.md</code>
         for a local worker, a <code>docs/llms/</code> documentation tree, and a
-        <code>WORKPLAN.md</code> of dependency-ordered tasks carrying stable slugs and per-task
-        test oracles. Every step is human-gated: Claude drafts, a second-provider reviewer scores
+        <code>WORKPLAN.md</code> of dependency-ordered tasks, each split into agent-sized
+        subtasks carrying stable slugs and per-subtask test oracles. Every step is human-gated: Claude drafts, a second-provider reviewer scores
         against a rubric, the developer accepts, and only then does GlassContext write the file.
       </p>
 
@@ -512,7 +512,7 @@
 
           <rect class="chip" x="590" y="40" width="270" height="100" rx="6"/>
           <text class="s" x="606" y="66">CLAUDE.agent.md — identity</text>
-          <text class="s" x="606" y="86">WORKPLAN.md v2 — the tasks</text>
+          <text class="s" x="606" y="86">WORKPLAN.md v2.1 — tasks, subtasks</text>
           <text class="s" x="606" y="106">docs/llms/ — the dependency API</text>
           <text class="s" x="606" y="126">CLAUDE.md · module briefs</text>
 
@@ -571,11 +571,11 @@
               <td class="m">WORKPLAN.md</td>
               <td>the work still to do</td>
               <td class="m">glasscoder workplan --plan</td>
-              <td>one task, one agent run</td>
+              <td><b>one subtask, one agent run</b></td>
             </tr>
             <tr>
               <td class="m">&lt;!-- task:slug --&gt;</td>
-              <td>one task, stably</td>
+              <td>one <em>runnable unit</em>, stably</td>
               <td class="m">AgentRunRequest.TaskId</td>
               <td>the join key, and the only one</td>
             </tr>
@@ -604,11 +604,12 @@
       <div class="note">
         <span class="tag">the one rule</span>
         <p>
-          <code>AgentRunRequest.TaskId</code> must be the task&rsquo;s <b>slug</b>, never its
-          position. GlassContext joins run outcomes onto plan tasks by that key and by nothing
-          else, because a plan is renumbered whenever it is reordered. A runner that passes
-          <code>"workplan-3"</code> produces metrics that silently attach to whatever is third
-          next week — and neither application will tell you.
+          <code>AgentRunRequest.TaskId</code> must be the <b>slug of the unit that was
+          run</b> — the subtask where a task has them, the task itself where it does not — and
+          never its position. GlassContext joins run outcomes onto the plan by that key and by
+          nothing else, because a plan is renumbered whenever it is reordered. A runner that
+          passes <code>"workplan-3"</code> produces metrics that silently attach to whatever is
+          third next week — and neither application will tell you.
         </p>
       </div>
 
@@ -1133,12 +1134,28 @@
         <li>
           <h4>Generate the plan — Module D</h4>
           <p>
-            Claude proposes dependency-ordered tasks from the accepted context. Edit them until
-            each is a single agent&rsquo;s worth of work, then make sure of the two v2 fields
-            that matter: a stable <code>&lt;!-- task:slug --&gt;</code>, and an
+            Claude proposes dependency-ordered tasks from the accepted context, each split
+            into subtasks. Read the split rather than the prose: a <b>task</b> is the human and
+            YouTrack unit and keeps its hour estimate, while a <b>subtask</b> is what one run
+            accomplishes and is budgeted in steps. Then make sure of the two fields that matter,
+            <em>on each subtask</em>: a stable <code>&lt;!-- task:slug --&gt;</code>, and an
             <code>**Oracle:**</code> line naming the test class that decides completion. Save →
             <code>WORKPLAN.md</code> at the repository root.
           </p>
+          <div class="note">
+            <span class="tag">the two units do not convert</span>
+            <p>
+              An agent run is bounded at <code>MaxSteps: 30</code>; a task sized at one to two
+              developer-days is several runs. So a subtask is sized against the step budget and
+              never by dividing the task&rsquo;s hours — and a subtask you would estimate above
+              ~30 steps is not a subtask yet. GlassContext warns on save when a unit is budgeted
+              past the ceiling, or when two units claim one slug; both are things only you can
+              fix, and both are otherwise discovered by a run spending its whole budget finding
+              out. A task small enough to be one run may carry the slug, oracle and budget itself
+              and have no subtasks at all — prefer that over a task with exactly one.
+            </p>
+          </div>
+
           <div class="note refuse">
             <span class="tag">the generator cannot see the dependency</span>
             <p>
@@ -1194,24 +1211,26 @@
 <pre><code><span class="c">> cd C:\repos\InvoiceKit</span>
 <span class="c">> glasscoder workplan --plan WORKPLAN.md</span>
 
-  workplan  4 unticked of 5
-  <span class="k">[1/4]</span> invoice-line-model              attempt 1
+  workplan  5 unticked of 7 units
+  <span class="k">[1/5]</span> invoice-line-model              attempt 1
         ladder: syntax ok · compile ok · analyzers clean · tests 6/6
         oracle: InvoiceLineTests              <span class="k">PASSED</span>   ticked
         11 steps · 23,400 tokens · 2.6m
-  <span class="k">[2/4]</span> totals-via-acme-billing         attempt 1
+  <span class="k">[2/5]</span> totals-single-rate              attempt 1
         read C:\repos\Acme.Billing\docs\llms\Billing\VatCalculator.md  (step 4)
         ladder: compile ok · tests 8/9
-        oracle: InvoiceTotalsTests            FAILED   not ticked
-        InvoiceTotalsTests.UsesLibraryRounding — expected 12.35, got 12.34
-        22 steps · 58,900 tokens · 6.1m
-  stopped at totals-via-acme-billing (task 2 of 4)
+        oracle: InvoiceTotalsTests.SingleRate  FAILED   not ticked
+        InvoiceTotalsTests.SingleRate.UsesLibraryRounding — expected 12.35, got 12.34
+        13 steps · 31,700 tokens · 3.4m
+  stopped at totals-single-rate (unit 2 of 5)
 <span class="c">> echo %ERRORLEVEL%
 1</span></code></pre>
           <p>
-            The runner stops at the first failure, and that is arithmetic rather than caution:
-            the tasks are dependency-ordered, so everything after a failed prerequisite measures
-            the prerequisite rather than itself. Re-invoking resumes at the first unticked task —
+            The counts are <em>units</em>, not headings: the plan&rsquo;s five tasks decompose
+            into seven runnable units, and each line above is one run. The runner stops at the
+            first failure, and that is arithmetic rather than caution: the work is
+            dependency-ordered, so everything after a failed prerequisite measures the
+            prerequisite rather than itself. Re-invoking resumes at the first unticked unit —
             the file on disk <em>is</em> the state — with the attempt number incremented in the
             metrics.
           </p>
@@ -1220,7 +1239,7 @@
         <li>
           <h4>Read the failure — it is usually about the dependency</h4>
           <p>
-            Task 2 rounded the total itself instead of letting
+            Subtask 2.1 rounded the total itself instead of letting
             <code>Acme.Billing.Money</code> do it. The agent did read the page, so the failure is
             not that the documentation was missing — it is that the page did not say
             <em>&ldquo;never round a Money; it rounds on construction&rdquo;</em>. That is a
@@ -1229,9 +1248,9 @@
             task description — and re-run:
           </p>
           <pre><code><span class="c">> glasscoder workplan --plan WORKPLAN.md</span>
-  workplan  3 unticked of 5
-  <span class="k">[1/3]</span> totals-via-acme-billing         attempt 2
-        oracle: InvoiceTotalsTests            <span class="k">PASSED</span>   ticked</code></pre>
+  workplan  4 unticked of 7 units
+  <span class="k">[1/4]</span> totals-single-rate              attempt 2
+        oracle: InvoiceTotalsTests.SingleRate  <span class="k">PASSED</span>   ticked</code></pre>
         </li>
 
         <li>
@@ -1239,8 +1258,8 @@
           <p>
             <b>Import metrics</b> reads <code>metrics.jsonl</code> and annotates the plan by
             slug: attempts, last stop reason, whether the oracle passed on attempt 1. Two
-            attempts on one task is a signal about how that task — or that documentation page —
-            was written. See <a href="#loop">§5</a>.
+            attempts on one unit is a signal about how that subtask — or that documentation
+            page — was written. See <a href="#loop">§5</a>.
           </p>
         </li>
       </ol>
@@ -1254,7 +1273,7 @@
             <tr><td class="m">0</td><td>every task passed its oracle</td><td>nothing</td></tr>
             <tr><td class="m">1</td><td>a task did not pass</td><td>read the ladder output; the plan or the docs is where the fix goes</td></tr>
             <tr><td class="m">2</td><td>bad configuration</td><td>usually a path or a role that does not resolve</td></tr>
-            <tr><td class="m">3</td><td>a limit stopped a run</td><td>steps, tokens, wall-clock or cost — raise it, or split the task</td></tr>
+            <tr><td class="m">3</td><td>a limit stopped a run</td><td>steps, tokens, wall-clock or cost — raise it, or split the subtask</td></tr>
             <tr><td class="m">4</td><td>the model endpoint failed</td><td>the local server is not serving that alias</td></tr>
             <tr><td class="m">5</td><td>cancelled</td><td>—</td></tr>
           </tbody>
@@ -1280,7 +1299,7 @@
             <tr><td class="m">CLAUDE.&lt;user&gt;.md</td><td>GlassContext (FILE 2)</td><td>you</td><td><span class="pill info">skip if exists</span></td></tr>
             <tr><td class="m">CLAUDE.&lt;user&gt;.history.md</td><td>stub by GlassContext, entries by Claude Code (FILE 3/6)</td><td>past sessions</td><td><span class="pill info">append only</span></td></tr>
             <tr><td class="m">src/&lt;Module&gt;/CLAUDE.md</td><td>GlassContext (FILE 5)</td><td>one module</td><td><span class="pill info">skip if exists</span></td></tr>
-            <tr><td class="m">WORKPLAN.md</td><td>GlassContext Module D (FILE 7)<br>checkboxes ticked by GlassCoder</td><td>the work still to do</td><td><span class="pill info">skip if exists</span></td></tr>
+            <tr><td class="m">WORKPLAN.md</td><td>GlassContext Module D (FILE 7)<br>subtask checkboxes ticked by GlassCoder</td><td>the work still to do</td><td><span class="pill info">skip if exists</span></td></tr>
             <tr><td class="m">&lt;sibling&gt;/docs/llms/**.md<br>…/**.intent.json<br><span class="pill warn">or</span> CLAUDEDOCS_&lt;sibling&gt;/**</td><td>GlassContext Module B</td><td><b>the dependency</b></td><td><span class="pill info">regenerated per file</span><br>location depends on the sibling&rsquo;s permissions — <a href="#coder">§2.2</a></td></tr>
             <tr><td class="m">docs/llms/legacy/**</td><td>GlassContext Module B</td><td>archived reference source</td><td><span class="pill info">regenerated per file</span></td></tr>
             <tr><td class="m">src/**, tests/**</td><td><b>GlassCoder only</b></td><td>—</td><td>—</td></tr>
@@ -1396,13 +1415,21 @@ it describes.
         </p>
       </div>
 
-      <h3>4.2 WORKPLAN.md — one task, in format v2</h3>
+      <h3>4.2 WORKPLAN.md — one task and its subtasks, in format v2.1</h3>
 
       <p>
-        All four v2 fields are optional, and a plan carrying none of them renders
-        byte-identically to v1. The reader tolerates both, deriving a slug from the title when
-        the marker is absent — so the join key exists either way. Note that the target file does
-        not exist yet: this task creates it.
+        Two heading levels, two units. <code>##</code> is the human task and carries the hour
+        estimate the YouTrack export needs; <code>###</code> is a subtask, which is what one
+        agent run accomplishes and carries the step budget, the slug, the target files and the
+        oracle. A subtask has no hour estimate at all — the type that models it has no such
+        field, on either side of the seam.
+      </p>
+
+      <p>
+        Every one of those fields is optional, and a plan carrying none of them renders
+        byte-identically to v1. The reader tolerates v1, v2 and v2.1, deriving a slug from the
+        title when the marker is absent — so the join key exists either way. Note that the
+        target files do not exist yet: these subtasks create them.
       </p>
 
 <pre><code># Workplan
@@ -1411,29 +1438,55 @@ it describes.
 
 **Total estimated time:** 11h (~1.4d)
 
+**Total agent steps:** ~32                        <span class="c">&lt;- the other currency</span>
+
 ## 2. Compute invoice totals through Acme.Billing
 
-<span class="c">&lt;!-- task:totals-via-acme-billing --&gt;</span>       <span class="c">&lt;- the join key</span>
+<span class="c">&lt;!-- task:totals-via-acme-billing --&gt;</span>
 
-- [ ] **Estimated time:** 3h · **Steps:** ~20   <span class="c">&lt;- hours for the ticket, steps for the run</span>
-
-**Target files:** `src/Core/InvoiceTotals.cs`     <span class="c">&lt;- to be created</span>
-
-**Oracle:** `dotnet test --filter InvoiceTotalsTests`   <span class="c">&lt;- exists already; do not edit</span>
+- [ ] **Estimated time:** 3h                      <span class="c">&lt;- hours, for the ticket. Nothing runs this.</span>
 
 Add `InvoiceTotals` to InvoiceKit.Core: given an `Invoice`, produce its net, VAT and
 gross totals. Delegate every calculation to `Acme.Billing.VatCalculator` and
 `Acme.Billing.Money` — read `../Acme.Billing/docs/llms/Billing/VatCalculator.md` before
-writing any arithmetic. Mixed VAT rates on one invoice must work; the library handles
-this and InvoiceKit must not second-guess it. `InvoiceTotalsTests` is the specification
-and is already written — it is not yours to change. Depends on task 1.</code></pre>
+writing any arithmetic. Depends on task 1.
+
+### 2.1 Net and gross for a single-rate invoice
+
+<span class="c">&lt;!-- task:totals-single-rate --&gt;</span>          <span class="c">&lt;- the join key</span>
+
+- [ ] **Steps:** ~14                              <span class="c">&lt;- steps, for the run. One run, this one.</span>
+
+**Target files:** `src/Core/InvoiceTotals.cs`     <span class="c">&lt;- to be created</span>
+
+**Oracle:** `dotnet test --filter InvoiceTotalsTests.SingleRate`   <span class="c">&lt;- exists; do not edit</span>
+
+Net is the sum of the lines; gross applies one `VatRate` through
+`VatCalculator.GrossOf`. `Money` rounds on construction — do not round again.
+
+### 2.2 Mixed VAT rates on one invoice
+
+<span class="c">&lt;!-- task:totals-mixed-rates --&gt;</span>
+
+- [ ] **Steps:** ~18
+
+**Target files:** `src/Core/InvoiceTotals.cs`
+
+**Oracle:** `dotnet test --filter InvoiceTotalsTests.MixedRates`
+
+VAT is applied per line and then summed, never once over the total. The library
+handles this and InvoiceKit must not second-guess it — see `GrossOfLines`.
+`InvoiceTotalsTests` is the specification and is already written; it is not yours
+to change.</code></pre>
 
       <div class="note">
         <span class="tag">only the filter is taken</span>
         <p>
-          The runner extracts the <code>--filter</code> expression from the Oracle line and
-          passes it as <code>VerificationRequest.TestFilter</code>. It never shells out to the
-          command verbatim — that line lives in a file the agent it supervises is able to edit.
+          The runner extracts the <code>--filter</code> expression from the Oracle line of
+          <em>the unit it ran</em> and passes it as <code>VerificationRequest.TestFilter</code>.
+          Subtask 2.1 is graded by <code>InvoiceTotalsTests.SingleRate</code> and 2.2 by
+          <code>MixedRates</code>; neither is graded by the other, and the task above them is
+          never run as a unit at all. It never shells out to the command verbatim — that line lives in a file the agent it supervises is able to edit.
           And a filter matching <em>zero</em> tests fails the task loudly rather than passing
           vacuously, which is the failure mode that would make an oracle worse than no oracle.
         </p>
@@ -1546,7 +1599,7 @@ public static class InvoiceTotals
         Module D&rsquo;s <b>Import metrics</b> reads the harness&rsquo;s
         <code>metrics.jsonl</code>, reduces it per slug and annotates the loaded plan. It is
         strictly read-only and strictly advisory: it never rewrites the plan, because deciding
-        that a task was too big is a judgement and the human gate exists so a machine does not
+        that a unit was too big is a judgement and the human gate exists so a machine does not
         make it.
       </p>
 
@@ -1557,7 +1610,7 @@ public static class InvoiceTotals
             <tr><td class="m">Attempts</td><td>count of runs on the slug</td><td>&gt;1 means the task description, or the page it pointed at, left something out</td></tr>
             <tr><td class="m">Passed first attempt</td><td><code>oraclePassed</code> on attempt 1</td><td>pass@1 — the number a plan is actually judged on</td></tr>
             <tr><td class="m">Ever passed</td><td>any attempt</td><td>separates &ldquo;hard&rdquo; from &ldquo;impossible as written&rdquo;</td></tr>
-            <tr><td class="m">Last stop reason</td><td><code>stopReason</code></td><td><code>StepLimit</code> / <code>TimeLimit</code> means the task was too big, not that the model was wrong</td></tr>
+            <tr><td class="m">Last stop reason</td><td><code>stopReason</code></td><td><code>StepLimit</code> / <code>TimeLimit</code> means the unit was too big, not that the model was wrong</td></tr>
             <tr><td class="m">Tokens</td><td><code>totalTokens</code></td><td>the cost of how this task was written</td></tr>
           </tbody>
         </table>
@@ -1637,7 +1690,12 @@ glasscoder help        <span class="c">// the cheapest launchable verb; prints i
       <p>
         As of <code>2026-08-22</code>, on the <code>glasscontext-rename</code> branch. The
         producing side is complete — GlassContext emits every artifact above and the format tests
-        pass on both sides. On the consuming side, the reader, the runner and the oracle are in;
+        pass on both sides. The subtask level landed on both sides the same day (GlassContext
+        <code>493e6f5</code>, GlassCoder <code>3cff2fd</code>): the runner now iterates
+        <code>Workplan.RunnableUnits()</code>, and a subtask&rsquo;s checkbox is its
+        <code>**Steps:**</code> line, found by a different pattern from a task&rsquo;s
+        <code>**Estimated time:**</code> line, so a passing subtask can never tick its parent.
+        On the consuming side, the reader, the runner and the oracle are in;
         four smaller pieces of <code>WORKPLAN-glasscontext.md</code> are not.
       </p>
 
@@ -1645,7 +1703,7 @@ glasscoder help        <span class="c">// the cheapest launchable verb; prints i
         <table class="doc">
           <thead><tr><th class="m">Task</th><th>What</th><th>State</th></tr></thead>
           <tbody>
-            <tr><td class="m">78</td><td><code>Workplan</code> / <code>WorkplanTask</code> — format v2 reader, round-trip tested against GlassContext&rsquo;s own fixtures</td><td><span class="pill pass">built</span></td></tr>
+            <tr><td class="m">78</td><td><code>Workplan</code> / <code>WorkplanTask</code> / <code>WorkplanSubtask</code> — format v2.1 reader, round-trip tested against GlassContext&rsquo;s own fixtures</td><td><span class="pill pass">built</span></td></tr>
             <tr><td class="m">79</td><td><code>WorkplanRunner</code> and the <code>workplan</code> verb</td><td><span class="pill pass">built</span></td></tr>
             <tr><td class="m">80</td><td>Oracle line honoured as the run&rsquo;s test filter; zero-match fails loudly</td><td><span class="pill pass">built</span></td></tr>
             <tr><td class="m">77</td><td><code>RootContextFiles</code> pointed at a real <code>CLAUDE.agent.md</code>, and the pass@1 delta measured against <code>no-context</code></td><td><span class="pill warn">config only — do this first</span></td></tr>

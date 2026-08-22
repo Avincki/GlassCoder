@@ -133,6 +133,80 @@ public sealed class WorkplanSubtaskTests
     }
 
     [Fact]
+    public void A_prose_section_heading_is_not_a_subtask()
+    {
+        // Hand-written plans use `###` for section headings - this repository's own
+        // WORKPLAN-glasscontext.md ends with "### Acceptance". Promoting one to a subtask would
+        // hand the runner a unit with no oracle, which it would run and then report as needing a
+        // human decision: work invented by a parser. A subtask has to look like one.
+        Workplan plan = Workplan.Parse("""
+            # Workplan
+
+            ## 1. Ship the thing
+
+            - [ ] **Estimated time:** 2h
+
+            Body.
+
+            ### Acceptance
+
+            - the suite passes
+            - [ ] a checklist item with text is still prose
+            """);
+
+        plan.Tasks[0].Subtasks.ShouldBeEmpty();
+        plan.Tasks[0].Description.ShouldContain("### Acceptance");
+        plan.Tasks[0].Description.ShouldContain("- [ ] a checklist item with text is still prose");
+    }
+
+    [Fact]
+    public void A_section_heading_with_a_slug_marker_is_a_subtask()
+    {
+        // The other side of the same rule: a marker is enough on its own, since nothing but a
+        // subtask declares one.
+        Workplan plan = Workplan.Parse("""
+            # Workplan
+
+            ## 1. Ship the thing
+
+            - [ ] **Estimated time:** 2h
+
+            ### Do the first bit
+
+            <!-- task:first-bit -->
+
+            No checkbox, but it declares a slug.
+            """);
+
+        plan.Tasks[0].Subtasks.ShouldHaveSingleItem().Slug.ShouldBe("first-bit");
+    }
+
+    [Fact]
+    public void Ticking_never_reaches_into_a_prose_section()
+    {
+        // Tick walks the way Parse does, so it has to answer "is this a subtask" identically -
+        // otherwise the two disagree about which unit a line belongs to.
+        string source = """
+            # Workplan
+
+            ## 1. Ship the thing
+
+            <!-- task:ship-the-thing -->
+
+            - [ ] **Estimated time:** 2h
+
+            ### Acceptance
+
+            - the suite passes
+            """.ReplaceLineEndings("\n");
+
+        string ticked = Workplan.Tick(source, "ship-the-thing");
+
+        Workplan.Parse(ticked).Tasks[0].IsComplete.ShouldBeTrue();
+        Workplan.Tick(source, "acceptance").ShouldBe(source);
+    }
+
+    [Fact]
     public void A_v2_plan_still_has_no_subtasks()
     {
         Workplan plan = Workplan.Parse("""
