@@ -189,6 +189,15 @@ public sealed class StepRowViewModel
                 text.AppendLine(CultureInfo.InvariantCulture, $"[{message.Role}] {Describe(message)}");
             }
 
+            // The thinking before the answer, when the server sent it. A reasoning model's visible
+            // answer can be empty while this is thousands of tokens, and the step's 70 seconds
+            // are unexplained without it.
+            if (Record.ResponseReasoning is not null)
+            {
+                text.AppendLine();
+                text.AppendLine(CultureInfo.InvariantCulture, $"[reasoning] {Record.ResponseReasoning}");
+            }
+
             if (Record.ResponseText is not null)
             {
                 text.AppendLine();

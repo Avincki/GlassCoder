@@ -206,6 +206,18 @@ public sealed record StepRecord
     /// <summary>The model's text response, if any.</summary>
     public string? ResponseText { get; init; }
 
+    /// <summary>
+    /// The model's reasoning for this step, when the server returned it; capped, with the head
+    /// and the tail kept when it was longer.
+    /// <para>
+    /// Separate from <see cref="ResponseText"/> because a reasoning model's visible answer can be
+    /// empty while its thinking is four thousand tokens long - run b1b9763c - and a record that
+    /// held only the text said nothing about what the step spent its time on. The tail is kept
+    /// because what the model was doing when the ceiling cut it off is the part worth reading.
+    /// </para>
+    /// </summary>
+    public string? ResponseReasoning { get; init; }
+
     /// <summary>Every tool call issued in this step, in order.</summary>
     public required IReadOnlyList<ToolCallRecord> ToolCalls { get; init; }
 

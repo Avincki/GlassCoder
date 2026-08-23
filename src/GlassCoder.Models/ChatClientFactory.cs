@@ -122,7 +122,10 @@ public sealed class ChatClientFactory : IChatClientFactory, IDisposable
             $"{typeof(ConstrainedDecodingChatClient).FullName}.{role}");
 
         // First stage added is the outermost, so this reads in call order: fill in role
-        // defaults, constrain the decoding, then trace whatever came out of that.
+        // defaults, constrain the decoding, then trace whatever came out of that. The reasoning
+        // stage is innermost - nearest the transport - because what it reads is the raw
+        // completion, and it only adds to the response, so every stage above it, the trace
+        // included, sees the thinking the model sent under whichever name the server gave it.
         return transport
             .AsBuilder()
             .ConfigureOptions(options => ApplyRoleDefaults(options, settings))
@@ -131,6 +134,7 @@ public sealed class ChatClientFactory : IChatClientFactory, IDisposable
                 _loggerFactory,
                 _options.TelemetrySourceName,
                 client => client.EnableSensitiveData = _options.EnableSensitiveTelemetryData)
+            .Use(inner => new ReasoningContentChatClient(inner))
             .Build();
     }
 

@@ -329,7 +329,8 @@ static int ExitCodeFor(AgentStopReason reason) => reason switch
     // would send CI hunting for a harness bug that is not there.
     AgentStopReason.StepLimit or AgentStopReason.TokenLimit or AgentStopReason.TimeLimit
         or AgentStopReason.CostLimit or AgentStopReason.ToolFailureLimit
-        or AgentStopReason.RepeatedToolFailure or AgentStopReason.Stalled => HostExitCode.LimitExceeded,
+        or AgentStopReason.RepeatedToolFailure or AgentStopReason.Stalled
+        or AgentStopReason.OutputTruncated => HostExitCode.LimitExceeded,
     _ => HostExitCode.InternalError,
 };
 

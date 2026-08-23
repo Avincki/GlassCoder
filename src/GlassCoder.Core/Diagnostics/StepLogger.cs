@@ -137,6 +137,7 @@ public sealed class StepLogger : IStepLogger
         {
             Prompt = [.. record.Prompt.Select(m => m with { Text = SecretRedactor.Sanitise(m.Text, content, max) })],
             ResponseText = SecretRedactor.Sanitise(record.ResponseText, content, max),
+            ResponseReasoning = SecretRedactor.Sanitise(record.ResponseReasoning, content, max),
             ToolCalls =
             [
                 .. record.ToolCalls.Select(c => c with

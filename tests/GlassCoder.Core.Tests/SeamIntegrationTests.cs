@@ -181,6 +181,62 @@ public sealed class SeamIntegrationTests : IDisposable
         _server.Requests.Count.ShouldBe(2);
     }
 
+    [Theory]
+    [InlineData("reasoning")]
+    [InlineData("reasoning_content")]
+    public async Task A_reasoning_model_has_its_thinking_recorded_whatever_the_server_called_the_field(string field)
+    {
+        // vLLM 0.27 sends "reasoning"; older vLLM, SGLang and llama.cpp send "reasoning_content".
+        // The OpenAI client maps only the second, and the first is the one the worker on
+        // thebeast actually sends - so this crosses the real seam, not a stub at IChatClient.
+        _server.EnqueueReasoning("The goal is trivial; answer directly.", "done", "stop", field, completionTokens: 40);
+
+        using ServiceProvider provider = BuildProvider();
+        ITranscriptBus transcript = provider.GetRequiredService<ITranscriptBus>();
+
+        AgentRunResult result = await provider.GetRequiredService<IAgentLoop>()
+            .RunAsync(new AgentRunRequest { TaskId = "seam", Goal = "Say done." });
+
+        result.StopReason.ShouldBe(AgentStopReason.Completed);
+        result.FinalText.ShouldBe("done");
+
+        StepRecord step = transcript.Steps.ShouldHaveSingleItem();
+        step.ResponseText.ShouldBe("done");
+        step.ResponseReasoning.ShouldBe("The goal is trivial; answer directly.");
+    }
+
+    [Fact]
+    public async Task A_step_that_spent_its_whole_output_ceiling_thinking_is_not_a_completed_run()
+    {
+        // Run b1b9763c at the wire: 4096 completion tokens, finish_reason "length", an empty
+        // message, thinking in vLLM 0.27's field. Twice, because the first is nudged.
+        _server.EnqueueReasoning("Let me plan the whole application first...", "", "length");
+        _server.EnqueueReasoning("Actually, let me reconsider the structure...", "", "length");
+
+        using ServiceProvider provider = BuildProvider();
+        ITranscriptBus transcript = provider.GetRequiredService<ITranscriptBus>();
+
+        AgentRunResult result = await provider.GetRequiredService<IAgentLoop>()
+            .RunAsync(new AgentRunRequest { TaskId = "seam", Goal = "Write the application." });
+
+        result.StopReason.ShouldBe(AgentStopReason.OutputTruncated);
+        result.Steps.ShouldBe(2);
+        result.Error.ShouldNotBeNull();
+        result.Error.ShouldContain("4096 tokens");
+
+        // The nudge reached the wire as a user turn, and the thinking reached the record.
+        JsonElement second = _server.Request(1);
+        JsonElement messages = second.GetProperty("messages");
+        JsonElement last = messages[messages.GetArrayLength() - 1];
+        last.GetProperty("role").GetString().ShouldBe("user");
+        last.GetProperty("content").GetString().ShouldContain("cut off after 4096 tokens");
+
+        transcript.Steps.Count.ShouldBe(2);
+        transcript.Steps[0].FinishReason.ShouldBe("length");
+        transcript.Steps[0].ResponseReasoning.ShouldBe("Let me plan the whole application first...");
+        transcript.Steps[1].Outcome.ShouldBe(nameof(AgentStopReason.OutputTruncated));
+    }
+
     private ServiceProvider BuildProvider(string? endpoint = null)
     {
         // A real endpoint if one is configured, otherwise the socket-level fake.

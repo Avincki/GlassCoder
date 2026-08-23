@@ -109,6 +109,51 @@ public sealed class FakeOpenAiServer : IDisposable
         return this;
     }
 
+    /// <summary>
+    /// Queues what a reasoning model's server sends back: the thinking in its own field beside
+    /// the answer, and a finish reason of the caller's choosing.
+    /// <para>
+    /// vLLM 0.27 names the field <c>reasoning</c>; older vLLM, SGLang and llama.cpp name it
+    /// <c>reasoning_content</c>. <paramref name="reasoningField"/> picks, so a test can prove the
+    /// client reads both. An empty <paramref name="text"/> with <c>finish_reason: length</c> is
+    /// the shape of a step that spent its whole output ceiling thinking - run b1b9763c.
+    /// </para>
+    /// </summary>
+    public FakeOpenAiServer EnqueueReasoning(
+        string reasoning,
+        string? text,
+        string finishReason = "stop",
+        string reasoningField = "reasoning",
+        int completionTokens = 4096)
+    {
+        Dictionary<string, object?> message = new(StringComparer.Ordinal)
+        {
+            ["role"] = "assistant",
+            ["content"] = text,
+            [reasoningField] = reasoning,
+        };
+
+        Enqueue(JsonSerializer.Serialize(new
+        {
+            id = "chatcmpl-3",
+            @object = "chat.completion",
+            created = 1,
+            model = "worker",
+            choices = new[]
+            {
+                new { index = 0, message, finish_reason = finishReason },
+            },
+            usage = new
+            {
+                prompt_tokens = 300,
+                completion_tokens = completionTokens,
+                total_tokens = 300 + completionTokens,
+            },
+        }));
+
+        return this;
+    }
+
     /// <summary>Queues an assistant message that calls a tool.</summary>
     public FakeOpenAiServer EnqueueToolCall(string name, string argumentsJson, string callId = "call_1")
     {

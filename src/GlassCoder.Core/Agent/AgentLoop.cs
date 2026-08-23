@@ -168,6 +168,13 @@ public sealed class AgentLoop : IAgentLoop
         int critiquePanels = 0;
         string? critiqueCaveat = null;
 
+        // Replies the output ceiling cut off before they held a tool call. The first is nudged,
+        // the second stops the run as OutputTruncated - the same one-push-back shape as the
+        // critique panel, and for the same reason: a third round would spend the step budget
+        // on a ceiling the run cannot raise.
+        const int MaxTruncatedReplies = 2;
+        int truncatedReplies = 0;
+
         // The whole record, not just its summary: the completion panel's advisory wording names
         // what actually verified the change, and a summary string cannot say whether the tests
         // rung ran, ran and found nothing, or was never reached.
@@ -254,6 +261,43 @@ public sealed class AgentLoop : IAgentLoop
 
             if (calls.Count == 0)
             {
+                // A reply the output ceiling cut off is not an answer, whatever it contains.
+                // Run b1b9763c spent all 4096 output tokens of step 0 thinking, came back with
+                // an empty message and finish_reason "length", and the loop read "no tool call"
+                // as "goal met": a green run with no edits. Checked before anything else in this
+                // branch, because the red-tree challenge and the critique panel are both
+                // arguments with a claim of completion, and there is no claim here.
+                if (response.FinishReason == ChatFinishReason.Length)
+                {
+                    truncatedReplies++;
+                    long? outputTokens = response.Usage?.OutputTokenCount;
+                    string cutOff = outputTokens is { } n
+                        ? $"The reply was cut off by the output-token ceiling after {n} tokens"
+                        : "The reply was cut off by the output-token ceiling";
+
+                    if (truncatedReplies < MaxTruncatedReplies)
+                    {
+                        // One nudge, then a stop: the first cut can be a model that thought the
+                        // whole task through before acting - it is told to act in less - and a
+                        // second says the ceiling, not the nudge, is what decides this step.
+                        budget.CountStep();
+                        messages.Add(new ChatMessage(ChatRole.User, TruncationNudge(outputTokens)));
+                        LogStep(
+                            step with { Prompt = prompt },
+                            messages, response, [], modelLatency, "continued",
+                            $"{cutOff}, before it contained a tool call or an answer. Nudged once to act in fewer tokens.");
+                        continue;
+                    }
+
+                    stopReason = AgentStopReason.OutputTruncated;
+                    error = $"{cutOff} for the second time, before it contained a tool call or an answer. " +
+                        "Raise the role's MaxOutputTokens, or serve a model that reasons in fewer tokens.";
+                    _logger.LogWarning("Run {RunId}: {Error}", request.RunId, error);
+                    budget.CountStep();
+                    LogStep(step with { Prompt = prompt }, messages, response, [], modelLatency, stopReason.ToString(), error);
+                    break;
+                }
+
                 // Once, not every time: a model that maintains "done" over a red tree after
                 // being told is stuck, and looping the challenge would spend the rest of the
                 // budget restating it.
@@ -1112,6 +1156,67 @@ public sealed class AgentLoop : IAgentLoop
     private static string Cap(string text, int limit) =>
         text.Length <= limit ? text : text[..limit] + " [...]";
 
+    /// <summary>
+    /// What the model is told after a reply the output ceiling cut off.
+    /// <para>
+    /// Says what happened in the model's own terms - tokens, not "finish_reason" - and asks for
+    /// the smallest next thing rather than for the whole answer again: a reasoning model that
+    /// planned the entire task before its first call will do it again if merely asked to retry.
+    /// </para>
+    /// </summary>
+    private static string TruncationNudge(long? outputTokens)
+    {
+        string spent = outputTokens is { } n ? $"after {n} tokens" : "by the output-token ceiling";
+        return $"Your last reply was cut off {spent}, before it contained a tool call or an answer, " +
+            "and none of it reached this conversation. Do not plan the whole task first. Decide " +
+            "only the next step, in a few sentences at most, then call exactly one tool - or, if " +
+            "the goal is already met and verified, reply with a short plain-text summary.";
+    }
+
+    /// <summary>Reasoning kept per step in the transcript; beyond this the head and tail are kept.</summary>
+    private const int MaxReasoningCharacters = 12_000;
+
+    /// <summary>
+    /// The model's reasoning for a response, as one string, capped with its head and tail.
+    /// <para>
+    /// Whatever the server called it - <c>reasoning_content</c>, or vLLM 0.27's <c>reasoning</c>
+    /// - reaches the loop as <see cref="TextReasoningContent"/>, so this reads one content type.
+    /// Null when the model returned no reasoning, so a non-reasoning model's record is unchanged.
+    /// </para>
+    /// </summary>
+    private static string? DescribeReasoning(ChatResponse? response)
+    {
+        if (response is null)
+        {
+            return null;
+        }
+
+        string reasoning = string.Concat(
+            response.Messages
+                .SelectMany(m => m.Contents)
+                .OfType<TextReasoningContent>()
+                .Select(r => r.Text));
+
+        if (string.IsNullOrWhiteSpace(reasoning))
+        {
+            return null;
+        }
+
+        if (reasoning.Length <= MaxReasoningCharacters)
+        {
+            return reasoning;
+        }
+
+        // The tail is what the model was doing when it stopped, or was stopped - the part a
+        // reader of a truncated step wants - so the cap keeps both ends rather than the start.
+        int head = MaxReasoningCharacters * 2 / 3;
+        int tail = MaxReasoningCharacters - head;
+        return string.Concat(
+            reasoning.AsSpan(0, head),
+            $" [... {reasoning.Length - MaxReasoningCharacters} characters elided ...] ",
+            reasoning.AsSpan(reasoning.Length - tail));
+    }
+
     /// <summary>Renders the run's edits as diffs for the critique - "it edited Pager.cs" is not refutable.</summary>
     private string DescribeChanges(IReadOnlyList<CodeChange> applied)
     {
@@ -1166,6 +1271,7 @@ public sealed class AgentLoop : IAgentLoop
             StartedAt = step.StartedAt,
             Prompt = [.. (step.Prompt ?? messages).Select(Describe)],
             ResponseText = response?.Text,
+            ResponseReasoning = DescribeReasoning(response),
             ToolCalls = [.. invocations.Select(Describe)],
             RequestProperties = step.RequestProperties,
             InputTokens = response?.Usage?.InputTokenCount,

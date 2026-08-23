@@ -46,6 +46,20 @@ public enum AgentStopReason
     /// </summary>
     Stalled,
 
+    /// <summary>
+    /// The model ran into its output-token ceiling twice without producing a tool call.
+    /// <para>
+    /// Not <see cref="Completed"/>, which is what it used to read as. Run b1b9763c spent its
+    /// whole <c>MaxOutputTokens</c> on step 0 - a reasoning model thinking the entire task
+    /// through - and came back with an empty message and <c>finish_reason: length</c>; the loop
+    /// saw "no tool call", called the goal met, and recorded a green run with no edits. A reply
+    /// the ceiling cut off is not an answer. The first cut is sent back as a nudge to act in
+    /// fewer tokens; a second is this stop, so the record says what happened instead of
+    /// "done".
+    /// </para>
+    /// </summary>
+    OutputTruncated,
+
     /// <summary>The caller cancelled the run.</summary>
     Cancelled,
 

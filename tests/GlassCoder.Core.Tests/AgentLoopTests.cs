@@ -218,6 +218,113 @@ public sealed class AgentLoopTests
     }
 
     [Fact]
+    public async Task A_reply_cut_off_by_the_output_ceiling_is_nudged_once_and_then_stops_the_run()
+    {
+        // Run b1b9763c: a reasoning model spent all 4096 output tokens of step 0 thinking, came
+        // back with an empty message and finish_reason "length", and the loop read "no tool
+        // call" as "goal met". The ceiling is not an answer: one nudge, then a stop that says so.
+        Harness harness = new(
+            FakeChatClient.Truncated(reasoning: "Let me plan the whole application first..."),
+            FakeChatClient.Truncated(reasoning: "Actually, let me reconsider the structure..."));
+
+        AgentRunResult result = await harness.RunAsync();
+
+        result.StopReason.ShouldBe(AgentStopReason.OutputTruncated);
+        result.RanToCompletion.ShouldBeFalse();
+        result.Steps.ShouldBe(2);
+        result.Error.ShouldNotBeNull();
+        result.Error.ShouldContain("4096 tokens");
+        result.Error.ShouldContain("MaxOutputTokens");
+
+        // The nudge went back as a user turn after the truncated reply, and it asks for the
+        // next step rather than for the whole answer again.
+        IReadOnlyList<ChatMessage> secondPrompt = harness.Client.Requests[1].Messages;
+        secondPrompt[^1].Role.ShouldBe(ChatRole.User);
+        secondPrompt[^1].Text.ShouldContain("cut off after 4096 tokens");
+        secondPrompt[^1].Text.ShouldContain("exactly one tool");
+
+        // The record says what each step was, and neither says "Completed".
+        harness.StepLogger.Steps.Count.ShouldBe(2);
+        harness.StepLogger.Steps[0].Outcome.ShouldBe("continued");
+        harness.StepLogger.Steps[0].FinishReason.ShouldBe("length");
+        harness.StepLogger.Steps[0].Error.ShouldNotBeNull();
+        harness.StepLogger.Steps[0].Error.ShouldContain("cut off");
+        harness.StepLogger.Steps[1].Outcome.ShouldBe(nameof(AgentStopReason.OutputTruncated));
+    }
+
+    [Fact]
+    public async Task A_model_that_acts_after_the_truncation_nudge_carries_on_normally()
+    {
+        Harness harness = new(
+            FakeChatClient.Truncated(),
+            FakeChatClient.ToolCall("echo", new Dictionary<string, object?> { ["text"] = "hello" }),
+            FakeChatClient.Text("Echoed."));
+
+        AgentRunResult result = await harness.RunAsync();
+
+        result.StopReason.ShouldBe(AgentStopReason.Completed);
+        result.Steps.ShouldBe(3);
+        result.ToolCallsTotal.ShouldBe(1);
+        result.FinalText.ShouldBe("Echoed.");
+    }
+
+    [Fact]
+    public async Task A_truncated_reply_is_not_judged_as_a_completion_claim()
+    {
+        // A partial final summary the ceiling cut off is still a cut-off reply: the loop nudges
+        // rather than treating the fragment as the answer.
+        Harness harness = new(
+            FakeChatClient.Truncated(text: "The work is done. In summary, the"),
+            FakeChatClient.Text("Done: the echo tool was not needed."));
+
+        AgentRunResult result = await harness.RunAsync();
+
+        result.StopReason.ShouldBe(AgentStopReason.Completed);
+        result.Steps.ShouldBe(2);
+        result.FinalText.ShouldBe("Done: the echo tool was not needed.");
+    }
+
+    [Fact]
+    public async Task The_model_reasoning_is_recorded_on_the_step_beside_its_text()
+    {
+        Harness harness = new(FakeChatClient.Reasoned("The goal is trivial; answer directly.", "All done."));
+
+        await harness.RunAsync();
+
+        StepRecord record = harness.StepLogger.Steps.ShouldHaveSingleItem();
+        record.ResponseText.ShouldBe("All done.");
+        record.ResponseReasoning.ShouldBe("The goal is trivial; answer directly.");
+    }
+
+    [Fact]
+    public async Task A_step_without_reasoning_records_none()
+    {
+        Harness harness = new(FakeChatClient.Text("All done."));
+
+        await harness.RunAsync();
+
+        harness.StepLogger.Steps.ShouldHaveSingleItem().ResponseReasoning.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Long_reasoning_is_capped_keeping_its_head_and_its_tail()
+    {
+        // The tail is what the model was doing when the ceiling stopped it - the part worth
+        // reading on a truncated step - so a cap that kept only the head would drop the evidence.
+        string reasoning = string.Concat(Enumerable.Range(0, 4000).Select(i => $"line {i:D4};"));
+        Harness harness = new(FakeChatClient.Truncated(reasoning: reasoning), FakeChatClient.Text("done"));
+
+        await harness.RunAsync();
+
+        string recorded = harness.StepLogger.Steps[0].ResponseReasoning.ShouldNotBeNull();
+        recorded.Length.ShouldBeLessThan(reasoning.Length);
+        recorded.Length.ShouldBeLessThan(13_000);
+        recorded.ShouldStartWith("line 0000");
+        recorded.ShouldEndWith("line 3999;");
+        recorded.ShouldContain("characters elided");
+    }
+
+    [Fact]
     public async Task A_handled_tool_failure_is_a_valid_call_and_the_run_carries_on()
     {
         Harness harness = new(FakeChatClient.ToolCall("fails"), FakeChatClient.Text("Recovered."));

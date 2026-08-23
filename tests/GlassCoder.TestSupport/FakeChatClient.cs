@@ -48,6 +48,41 @@ public sealed class FakeChatClient : IChatClient
             Usage = new UsageDetails { InputTokenCount = totalTokens / 2, OutputTokenCount = totalTokens / 2, TotalTokenCount = totalTokens },
         };
 
+    /// <summary>
+    /// Builds a reply the output ceiling cut off: <see cref="ChatFinishReason.Length"/>, no tool
+    /// call, and only what the model had said so far - for a reasoning model that thought the
+    /// task through, nothing but the thinking.
+    /// </summary>
+    public static ChatResponse Truncated(string? text = null, string? reasoning = null, long outputTokens = 4096)
+    {
+        List<AIContent> contents = [];
+        if (reasoning is not null)
+        {
+            contents.Add(new TextReasoningContent(reasoning));
+        }
+
+        contents.Add(new TextContent(text ?? string.Empty));
+
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, contents))
+        {
+            FinishReason = ChatFinishReason.Length,
+            Usage = new UsageDetails
+            {
+                InputTokenCount = 300,
+                OutputTokenCount = outputTokens,
+                TotalTokenCount = 300 + outputTokens,
+            },
+        };
+    }
+
+    /// <summary>Builds a finished answer that carries the model's reasoning beside its text.</summary>
+    public static ChatResponse Reasoned(string reasoning, string text) =>
+        new(new ChatMessage(ChatRole.Assistant, [new TextReasoningContent(reasoning), new TextContent(text)]))
+        {
+            FinishReason = ChatFinishReason.Stop,
+            Usage = new UsageDetails { InputTokenCount = 30, OutputTokenCount = 30, TotalTokenCount = 60 },
+        };
+
     /// <inheritdoc />
     public Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,
