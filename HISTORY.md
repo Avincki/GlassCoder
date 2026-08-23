@@ -9,6 +9,102 @@ do, because those are what a later session cannot cheaply rediscover.
 
 ---
 
+## 2026-08-23 — A cut-off reply is not an answer
+
+Run `b1b9763c` (the desktop Celsius↔Fahrenheit task, worker = Qwen3.8-27B-NVFP4 on thebeast,
+vLLM 0.27.1) finished **"Completed" after one step with no edits**: 4096 output tokens - the role's
+whole `MaxOutputTokens` - spent on step 0, `finish_reason: length`, an empty message, no tool call.
+The loop read "no tool call" as "goal met". Not a harness regression: the byte-identical prompt on
+the same config hash had answered step 0 with `update_todos` in 777 tokens on 2026-08-21, and a
+full default-budget headless run on the same build went 23 steps to a drawn window. The model
+sometimes thinks the whole task through before its first call, and at temperature 0.2 with no seed
+that is a coin the harness has to be ready to lose. Replayed raw against the server: 4096 reasoning
+tokens in 70 s, no content, once out of two tries.
+
+Two things followed. **`finish_reason: length` with no tool call is now a truncation, not a
+completion**: the first is nudged once - *decide only the next step, then call exactly one tool* -
+and the second stops the run as `OutputTruncated`, with the token count in the error. Checked
+before the red-tree challenge and the critique panel, because both are arguments with a claim of
+completion and a cut-off reply makes no claim. The same probe run hit the ceiling again at step 22
+while answering a 3/3 refutation, so this is a mode, not a one-off.
+
+**The thinking is now on the record.** What those 4096 tokens were was unknowable: every step of
+this checkpoint had an empty `ResponseText`, because the reasoning rides in its own field. The
+OpenAI client maps `reasoning_content` (older vLLM, SGLang, llama.cpp) to `TextReasoningContent`
+and drops `reasoning` - the name vLLM 0.27 uses, and the one thebeast sends - so a pipeline stage
+(`ReasoningContentChatClient`, innermost) reads it back out of the raw completion. The step record
+carries it as `ResponseReasoning`, capped at 12k characters keeping head and tail (the tail is what
+the model was doing when the ceiling stopped it), redacted like `ResponseText`, shown in the step
+detail pane. Reasoning is not round-tripped to the server on the next turn, so history does not
+grow by it. Not added to the retrospective's run transcript on purpose - that text is a prompt.
+
+Clarified, and worth keeping straight: a **workplan subtask is one full run** - tens of steps under
+the ordinary budgets, exactly as a typed goal runs - never one loop step. The runner already does
+this (`WorkplanRunner` → `AgentLoop.RunAsync`, `Workplan.MaxStepsPerRun = 30`); the wording in
+plans and docs must not suggest otherwise. The desktop app keeps working with no workplan at all.
+
+**Later the same day - the worker's thinking is off.** Alex asked why step 0 had become a
+black box that designs the whole application. Not the harness: the system prompt is byte-identical
+across all 40 runs since Aug 11. The worker changed on Aug 21 - `spark:8002` (Qwen3-Coder-Next, no
+thinking mode; step 0 was 50-230 tokens, 2-7 s, visible text) to `thebeast` (Qwen3.8-27B, thinking
+on by default; step 0 was 273 -> 777 -> 4096 tokens, the last twice today). Same step-0 prompt, same
+server, `chat_template_kwargs: {enable_thinking: false}`: 1.4 s and 71 tokens to `update_todos`,
+against 36.8 s and 2143 with thinking on. The worker is the harness's hands, not its head, so the
+switch is off for the worker role - shipped in `config/appsettings.json` and set in the live
+settings (`settings.json.bak-20260823` is the state before). A full run with it off: step 0 in
+2.5 s, 31 steps, 239 output tokens per step, a drawn window, no reasoning anywhere in the record.
+
+Configuring it exposed that **`AdditionalRequestProperties` never reached the wire.** The OpenAI
+client writes the fields it knows and drops `ChatOptions.AdditionalProperties`; the request body
+carried `model`, `tool_choice`, `parallel_tool_calls` and nothing the constrained-decoding stage had
+added - `guided_json` and `guided_decoding_backend` included - while the transcript's
+`RequestProperties` said they were sent. `RequestPropertiesChatClient` (innermost) is the transport:
+it patches the server-bound properties onto the raw `ChatCompletionOptions` through the SDK's own
+read/write round trip, and leaves the client-side strict key alone. Proven at the socket in
+`SeamIntegrationTests`. JSON-valued properties are now recorded as their JSON text rather than as
+the name of a type.
+
+**The level is a setting now, per role.** Alex's question - why did 72 seconds of step-0 thinking
+buy nothing later - has a precise answer in the record: step 1 received `assistant: '' calls None`.
+The design never entered the conversation; reasoning is not sent back by the client and is stripped
+from earlier turns by the template, so the model's only memory across steps is what it wrote as
+text or a tool call, and at step 0 that was five todo titles. The loop is observation-driven, the
+step count is artefacts plus observations (~20-25 for this task at any level), and after step 0
+the model thought ~100 tokens a step anyway. Thinking pays where one call produces a judgment -
+a critic - not where it produces one tool call. Hence `ModelRoleOptions.Reasoning`
+(`ReasoningLevelOptions`): `Level` ServerDefault / Off / Low / Medium / High, with the wire words
+configurable in the `ConstrainedDecodingOptions` manner - Off is `chat_template_kwargs
+{"enable_thinking": false}`, an effort is `reasoning_effort`, and vLLM 0.27 serving Qwen3.8 wants
+`xhigh` for High and refuses `high` with a 400 that lists `low`, `medium`, `xhigh` (measured on the
+step-0 prompt: Off 1.3 s / 71 tokens, Low 3.3 s / 183, Medium 2.6 s / 144, default 37-72 s /
+2143-4096). `ReasoningChatClient` says the level as request properties - one key, never both, and
+a level removes a hand-set value for the other key - which today's transport carries and every
+step's `RequestProperties` records. Deliberately not `ChatOptions.Reasoning`: the OpenAI client
+would choose the wire string, and that string is the one thing the operator has to be able to
+choose. Shipped: worker Off, critic ServerDefault (phi-4 has no thinking mode; the reasoning arm
+set is where a thinking critic's level should be measured, not guessed). Not yet: the Settings
+dialog combo, the reasoning share in the metrics, the `reasoning` arm set.
+
+**Open, and load-bearing:** `ConstrainedDecoding.StrictToolSchemasPropertyName` defaults to
+`strictJsonSchema`, and Microsoft.Extensions.AI 10.8.1 reads `strict` - probed at the wire: with
+`strict` the tools go out `"strict": true`, with the shipped default they do not. The "highest-ROI
+reliability fix" (CLAUDE.md section 6) has been off. Not flipped here: strict schemas change what
+vLLM's grammar backend accepts, and that wants a run of its own, not a one-line default change
+made on the way past.
+
+Also open: whether temperature 0.2 is the right setting for a thinking model - Qwen's own thinking-mode
+recommendation is warmer - is an ablation arm, not a harness change. And the ceiling itself: 4096
+was raised from the shipped 1024 for this model; a cap-hit is now a recorded stop either way.
+
+Open, and found only because the reasoning is now readable: probe run `6c0e598f` looped 43 times on
+*"maybe the verification tool is compiling the file in isolation"* - and it was right to be puzzled.
+`create_file`'s pre-write compile check refused its `MainWindow.xaml.cs` with `CS0234: 'Controls' does
+not exist in the namespace 'System.Windows'` in a `UseWPF` project; the same bytes written by hand and
+built with `dotnet build` give 0 errors. A false negative from the in-memory Roslyn check on WPF
+projects, reproducible from the scratch repo; not chased in this session.
+
+---
+
 ## 2026-08-17 (evening) — The success side gets consequences
 
 Run `31983adb`'s retrospective, all three ticked items. That run is a clean instrument — 21 steps,

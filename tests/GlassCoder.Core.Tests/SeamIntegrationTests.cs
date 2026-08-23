@@ -237,7 +237,116 @@ public sealed class SeamIntegrationTests : IDisposable
         transcript.Steps[1].Outcome.ShouldBe(nameof(AgentStopReason.OutputTruncated));
     }
 
-    private ServiceProvider BuildProvider(string? endpoint = null)
+    [Fact]
+    public async Task A_role_request_property_reaches_the_request_body_as_a_top_level_field()
+    {
+        // The knob that turns a reasoning model's thinking off. It was configured, recorded in
+        // the step's RequestProperties, and absent from the body: the OpenAI client writes only
+        // the fields it knows. This is the whole journey - configuration to the bytes on the
+        // socket - for a JSON-valued property and a plain one.
+        _server.EnqueueText("done");
+
+        using ServiceProvider provider = BuildProvider(settings: new Dictionary<string, string?>
+        {
+            ["GlassCoder:Models:Roles:worker:AdditionalRequestProperties:chat_template_kwargs"] =
+                """{"enable_thinking": false}""",
+            ["GlassCoder:Models:Roles:worker:AdditionalRequestProperties:top_k"] = "20",
+            ["GlassCoder:Models:Roles:worker:ConstrainedDecoding:GuidedDecodingBackend"] = "xgrammar",
+        });
+
+        await provider.GetRequiredService<IAgentLoop>()
+            .RunAsync(new AgentRunRequest { TaskId = "seam", Goal = "Say done." });
+
+        JsonElement request = _server.Request(0);
+        request.GetProperty("chat_template_kwargs").GetProperty("enable_thinking").GetBoolean().ShouldBeFalse();
+        request.GetProperty("top_k").GetInt32().ShouldBe(20);
+        request.GetProperty("guided_decoding_backend").GetString().ShouldBe("xgrammar");
+
+        // And the fields the client owns are still its own: the stage adds, it does not replace.
+        request.GetProperty("model").GetString().ShouldBe("worker");
+        request.GetProperty("tools").GetArrayLength().ShouldBeGreaterThan(0);
+        request.GetProperty("messages").GetArrayLength().ShouldBeGreaterThan(0);
+
+        // The transcript says what was sent, as the JSON it was - not the name of a type.
+        StepRecord step = provider.GetRequiredService<ITranscriptBus>().Steps.ShouldHaveSingleItem();
+        step.RequestProperties.ShouldNotBeNull();
+        step.RequestProperties["chat_template_kwargs"].ShouldBeOfType<string>().ShouldContain("\"enable_thinking\": false");
+    }
+
+    [Fact]
+    public async Task The_strict_schema_flag_is_read_by_the_client_and_never_written_to_the_body()
+    {
+        // A client-side key. Some servers ignore an unknown top-level field and some refuse the
+        // call; a flag the client reads must do neither.
+        _server.EnqueueText("done");
+
+        using ServiceProvider provider = BuildProvider();
+
+        await provider.GetRequiredService<IAgentLoop>()
+            .RunAsync(new AgentRunRequest { TaskId = "seam", Goal = "Say done." });
+
+        _server.Request(0).TryGetProperty("strictJsonSchema", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task The_reasoning_level_reaches_the_wire_in_the_servers_words_and_the_transcript_records_it()
+    {
+        // Off is a chat-template switch; an effort is reasoning_effort with the operator's value.
+        // Both through the real client, to the socket.
+        _server.EnqueueText("done");
+        _server.EnqueueText("done");
+
+        using ServiceProvider provider = BuildProvider(settings: new Dictionary<string, string?>
+        {
+            ["GlassCoder:Models:Roles:worker:Reasoning:Level"] = "Off",
+            ["GlassCoder:Models:Roles:critic:Endpoint"] = _server.Endpoint,
+            ["GlassCoder:Models:Roles:critic:ModelAlias"] = "critic",
+            ["GlassCoder:Models:Roles:critic:Reasoning:Level"] = "High",
+            ["GlassCoder:Models:Roles:critic:Reasoning:HighValue"] = "xhigh",
+        });
+        IAgentLoop loop = provider.GetRequiredService<IAgentLoop>();
+        ITranscriptBus transcript = provider.GetRequiredService<ITranscriptBus>();
+
+        await loop.RunAsync(new AgentRunRequest { TaskId = "seam", Goal = "Say done." });
+        await loop.RunAsync(new AgentRunRequest { TaskId = "seam", Goal = "Say done.", Role = "critic" });
+
+        JsonElement worker = _server.Request(0);
+        worker.GetProperty("chat_template_kwargs").GetProperty("enable_thinking").GetBoolean().ShouldBeFalse();
+        worker.TryGetProperty("reasoning_effort", out _).ShouldBeFalse();
+
+        JsonElement critic = _server.Request(1);
+        critic.GetProperty("reasoning_effort").GetString().ShouldBe("xhigh");
+        critic.TryGetProperty("chat_template_kwargs", out _).ShouldBeFalse();
+
+        // Every step says which level it ran at, which is what makes two runs comparable on it.
+        transcript.Steps.Count.ShouldBe(2);
+        transcript.Steps[0].RequestProperties!["chat_template_kwargs"].ShouldBeOfType<string>().ShouldContain("enable_thinking");
+        transcript.Steps[1].RequestProperties!["reasoning_effort"].ShouldBe("xhigh");
+    }
+
+    [Fact]
+    public async Task A_level_overrides_a_hand_set_request_property_for_the_same_lever()
+    {
+        // The escape hatch from earlier today - chat_template_kwargs in AdditionalRequestProperties
+        // - must not survive a typed level that says otherwise: one key, never both.
+        _server.EnqueueText("done");
+
+        using ServiceProvider provider = BuildProvider(settings: new Dictionary<string, string?>
+        {
+            ["GlassCoder:Models:Roles:worker:AdditionalRequestProperties:chat_template_kwargs"] =
+                """{"enable_thinking": false}""",
+            ["GlassCoder:Models:Roles:worker:Reasoning:Level"] = "Medium",
+        });
+
+        await provider.GetRequiredService<IAgentLoop>()
+            .RunAsync(new AgentRunRequest { TaskId = "seam", Goal = "Say done." });
+
+        JsonElement request = _server.Request(0);
+        request.GetProperty("reasoning_effort").GetString().ShouldBe("medium");
+        request.TryGetProperty("chat_template_kwargs", out _).ShouldBeFalse();
+    }
+
+    private ServiceProvider BuildProvider(string? endpoint = null, IDictionary<string, string?>? settings = null)
     {
         // A real endpoint if one is configured, otherwise the socket-level fake.
         string resolved = endpoint
@@ -245,6 +354,7 @@ public sealed class SeamIntegrationTests : IDisposable
             ?? _server.Endpoint;
 
         IConfigurationRoot configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(settings ?? new Dictionary<string, string?>())
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["GlassCoder:Models:DefaultRole"] = "worker",

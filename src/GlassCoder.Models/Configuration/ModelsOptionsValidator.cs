@@ -62,6 +62,19 @@ public sealed class ModelsOptionsValidator : IValidateOptions<ModelsOptions>
             {
                 failures.Add($"{prefix}:TimeoutSeconds must be between 1 and 3600.");
             }
+
+            ReasoningLevelOptions reasoning = settings.Reasoning;
+            if (reasoning.Level == ReasoningLevel.Off &&
+                (string.IsNullOrWhiteSpace(reasoning.OffPropertyName) || string.IsNullOrWhiteSpace(reasoning.OffPropertyValue)))
+            {
+                failures.Add($"{prefix}:Reasoning is Off but OffPropertyName or OffPropertyValue is empty, so nothing would say so on the wire.");
+            }
+
+            if (reasoning.Level is ReasoningLevel.Low or ReasoningLevel.Medium or ReasoningLevel.High &&
+                (string.IsNullOrWhiteSpace(reasoning.EffortPropertyName) || string.IsNullOrWhiteSpace(reasoning.EffortValue(reasoning.Level))))
+            {
+                failures.Add($"{prefix}:Reasoning is {reasoning.Level} but EffortPropertyName or its wire value is empty, so nothing would say so on the wire.");
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(options.DefaultRole) && !options.Roles.ContainsKey(options.DefaultRole))

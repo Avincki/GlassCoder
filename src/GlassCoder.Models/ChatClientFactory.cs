@@ -122,19 +122,26 @@ public sealed class ChatClientFactory : IChatClientFactory, IDisposable
             $"{typeof(ConstrainedDecodingChatClient).FullName}.{role}");
 
         // First stage added is the outermost, so this reads in call order: fill in role
-        // defaults, constrain the decoding, then trace whatever came out of that. The reasoning
-        // stage is innermost - nearest the transport - because what it reads is the raw
-        // completion, and it only adds to the response, so every stage above it, the trace
-        // included, sees the thinking the model sent under whichever name the server gave it.
+        // defaults, constrain the decoding, say the reasoning level, then trace whatever came out
+        // of that. The last two
+        // are innermost - nearest the transport - because they work on the raw request and the
+        // raw response: one carries the request properties the stages above decided on into
+        // the body the OpenAI client would otherwise drop them from, the other reads the
+        // model's thinking back out of the completion under whichever name the server gave it.
+        // The strict-schema key is the one property the client reads itself, so it stays out of
+        // the body.
         return transport
             .AsBuilder()
             .ConfigureOptions(options => ApplyRoleDefaults(options, settings))
             .Use(inner => new ConstrainedDecodingChatClient(inner, settings, constrainedDecodingLogger))
+            .Use(inner => new ReasoningChatClient(inner, settings))
             .UseOpenTelemetry(
                 _loggerFactory,
                 _options.TelemetrySourceName,
                 client => client.EnableSensitiveData = _options.EnableSensitiveTelemetryData)
             .Use(inner => new ReasoningContentChatClient(inner))
+            .Use(inner => new RequestPropertiesChatClient(
+                inner, [settings.ConstrainedDecoding.StrictToolSchemasPropertyName]))
             .Build();
     }
 

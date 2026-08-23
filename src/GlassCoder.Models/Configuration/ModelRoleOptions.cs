@@ -93,6 +93,13 @@ public sealed class ModelRoleOptions
     public ConstrainedDecodingOptions ConstrainedDecoding { get; set; } = new();
 
     /// <summary>
+    /// How much a reasoning model is asked to think per call, and how that is said on the wire.
+    /// The worker ships Off: its output per call is one tool call, and thinking that is not
+    /// written into the conversation is gone when the call ends.
+    /// </summary>
+    public ReasoningLevelOptions Reasoning { get; set; } = new();
+
+    /// <summary>
     /// Extra request properties merged into every call for this role. Values that parse as
     /// JSON are sent as JSON; everything else is sent as a string.
     /// </summary>

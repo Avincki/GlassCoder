@@ -1241,14 +1241,36 @@ public sealed class AgentLoop : IAgentLoop
     }
 
     /// <summary>
-    /// Asks the pipeline what constrained decoding will actually attach to a request, so the
-    /// transcript records the arm's decoding settings rather than the caller's intent.
+    /// Asks the pipeline what it will actually attach to a request - the constrained-decoding
+    /// settings, then the reasoning level over them, in the pipeline's own order - so the
+    /// transcript records the arm's settings rather than the caller's intent.
     /// </summary>
     private static Dictionary<string, object?>? DescribeRequestProperties(IChatClient client, ChatOptions options)
     {
-        ConstrainedDecodingChatClient? stage = client.GetService<ConstrainedDecodingChatClient>();
-        AdditionalPropertiesDictionary? properties = stage?.Constrain(options)?.AdditionalProperties;
-        return properties is null ? null : new Dictionary<string, object?>(properties, StringComparer.Ordinal);
+        ChatOptions? described = options;
+        if (client.GetService<ConstrainedDecodingChatClient>() is { } decoding)
+        {
+            described = decoding.Constrain(described);
+        }
+
+        if (client.GetService<ReasoningChatClient>() is { } reasoning)
+        {
+            described = reasoning.Apply(described);
+        }
+
+        AdditionalPropertiesDictionary? properties = described?.AdditionalProperties;
+        if (properties is null)
+        {
+            return null;
+        }
+
+        // A JSON-valued property - chat_template_kwargs, guided_json - is a JsonElement here, and
+        // the transcript's serialiser renders that as its type name and nothing else. Its raw
+        // text is what was sent, so that is what is recorded.
+        return properties.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value is JsonElement element ? element.GetRawText() : pair.Value,
+            StringComparer.Ordinal);
     }
 
     private void LogStep(
