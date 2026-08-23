@@ -189,6 +189,27 @@ public sealed class RunMetricsCollector
     /// <summary>Records that the run completed anyway, with the panel unconvinced.</summary>
     public void ObserveCompletionOverRefutation() => CompletedOverRefutation = true;
 
+    /// <summary>Characters of reasoning the server returned, summed over the run's steps.</summary>
+    public long ReasoningCharacters { get; private set; }
+
+    /// <summary>Steps whose response carried any reasoning.</summary>
+    public int ReasoningSteps { get; private set; }
+
+    /// <summary>The role's reasoning level as the run was asked, for the metrics row. Set by the loop.</summary>
+    public string? ReasoningLevel { get; set; }
+
+    /// <summary>Records what one step's response thought, by length. Zero records nothing.</summary>
+    public void ObserveReasoning(long characters)
+    {
+        if (characters <= 0)
+        {
+            return;
+        }
+
+        ReasoningCharacters += characters;
+        ReasoningSteps++;
+    }
+
     /// <summary>
     /// What retrieval spent this run (workplan task 61), or null when no policy was in play.
     /// <para>
@@ -241,6 +262,9 @@ public sealed class RunMetricsCollector
             CompletionCritiqueRefusals = CompletionCritiqueRefusals,
             CompletedOverRefutation = CompletedOverRefutation,
             UnverifiedVerifications = UnverifiedVerifications,
+            ReasoningCharacters = ReasoningCharacters,
+            ReasoningSteps = ReasoningSteps,
+            ReasoningLevel = ReasoningLevel,
         };
     }
 

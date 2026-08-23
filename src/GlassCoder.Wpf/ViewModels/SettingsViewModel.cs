@@ -113,6 +113,13 @@ public sealed class SettingsViewModel : ViewModelBase
     public IReadOnlyList<ModelTransport> Transports { get; } = [ModelTransport.OpenAI, ModelTransport.Anthropic];
 
     /// <summary>
+    /// How much a role's model thinks per call (HISTORY 2026-08-23). In the order a reader
+    /// would scan them: nothing sent, then off, then the ladder.
+    /// </summary>
+    public IReadOnlyList<ReasoningLevel> ReasoningLevels { get; } =
+        [ReasoningLevel.ServerDefault, ReasoningLevel.Off, ReasoningLevel.Low, ReasoningLevel.Medium, ReasoningLevel.High];
+
+    /// <summary>
     /// How a retrieval call reaches its upstream (workplan tasks 56, 63).
     /// <para>
     /// Replay first because it is the safe one and the one the Lab runs: it serves from the

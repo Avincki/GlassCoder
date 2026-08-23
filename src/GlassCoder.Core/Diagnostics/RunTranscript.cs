@@ -69,12 +69,30 @@ public sealed class RunTranscript
             text.AppendLine(culture, $"system: {Run.SystemPrompt}");
         }
 
+        // The level the run was asked at, once, from the first step that says: a fact about the
+        // run, and the first thing a reader comparing two runs needs.
+        StepRecord? asked = Steps.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.ReasoningLevel));
+        if (asked is not null)
+        {
+            text.AppendLine(string.IsNullOrWhiteSpace(asked.ReasoningRequest)
+                ? string.Create(culture, $"reasoning: {asked.ReasoningLevel} (nothing sent)")
+                : string.Create(culture, $"reasoning: {asked.ReasoningLevel}, sent as {asked.ReasoningRequest}"));
+        }
+
         foreach (StepRecord step in Steps)
         {
             text.AppendLine();
             text.AppendLine(culture, $"--- step {step.StepIndex} ({step.Outcome}) ---");
             text.AppendLine(culture,
                 $"tokens: in {step.InputTokens ?? 0} / out {step.OutputTokens ?? 0} · model {step.ModelLatencyMs:F0} ms · step {step.StepLatencyMs:F0} ms");
+
+            if (step.ResponseReasoning is { Length: > 0 } reasoning)
+            {
+                string cut = string.Equals(step.FinishReason, "length", StringComparison.OrdinalIgnoreCase)
+                    ? ", cut off by the output ceiling"
+                    : string.Empty;
+                text.AppendLine(culture, $"thinking: {reasoning.Length} characters{cut}");
+            }
 
             if (!string.IsNullOrWhiteSpace(step.ResponseText))
             {

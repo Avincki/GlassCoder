@@ -46,6 +46,8 @@
         <DataGridTextColumn Header="Tools" Binding="{Binding Tools}" Width="160" />
         <DataGridTextColumn Header="Outcome" Binding="{Binding Outcome}" Width="90" />
         <DataGridTextColumn Header="Tokens" Binding="{Binding Tokens}" Width="70" />
+        <!-- Characters of reasoning the model returned for the step; "cut" when the ceiling stopped it. -->
+        <DataGridTextColumn Header="Thinking" Binding="{Binding Thinking}" Width="70" />
         <DataGridTextColumn Header="Latency" Binding="{Binding Latency}" Width="80" />
         <!-- How far into the run the step finished, counted from the run's first step. -->
         <DataGridTextColumn Header="Elapsed" Binding="{Binding Elapsed}" Width="70" />

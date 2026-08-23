@@ -322,6 +322,15 @@ public sealed class SeamIntegrationTests : IDisposable
         transcript.Steps.Count.ShouldBe(2);
         transcript.Steps[0].RequestProperties!["chat_template_kwargs"].ShouldBeOfType<string>().ShouldContain("enable_thinking");
         transcript.Steps[1].RequestProperties!["reasoning_effort"].ShouldBe("xhigh");
+
+        // And says it in so many words - the level by name and the words it went out as - on the
+        // step and on the run record, which is what the retrospective's digest reads.
+        transcript.Steps[0].ReasoningLevel.ShouldBe("Off");
+        transcript.Steps[0].ReasoningRequest.ShouldBe("""chat_template_kwargs={"enable_thinking": false}""");
+        transcript.Steps[1].ReasoningLevel.ShouldBe("High");
+        transcript.Steps[1].ReasoningRequest.ShouldBe("reasoning_effort=\"xhigh\"");
+        transcript.Runs.Last().ReasoningLevel.ShouldBe("High");
+        transcript.Runs.Last().ReasoningRequest.ShouldBe("reasoning_effort=\"xhigh\"");
     }
 
     [Fact]

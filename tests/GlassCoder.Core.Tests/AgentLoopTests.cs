@@ -297,6 +297,45 @@ public sealed class AgentLoopTests
     }
 
     [Fact]
+    public async Task The_run_metrics_carry_what_was_thought_and_at_which_level()
+    {
+        ChatResponse reasonedCall = new(new ChatMessage(
+            ChatRole.Assistant,
+            [
+                new TextReasoningContent("Plan: call echo."),
+                new FunctionCallContent("c1", "echo", new Dictionary<string, object?> { ["text"] = "hi" }),
+            ]))
+        {
+            FinishReason = ChatFinishReason.ToolCalls,
+            Usage = new UsageDetails { InputTokenCount = 100, OutputTokenCount = 20, TotalTokenCount = 120 },
+        };
+        Harness harness = new(reasonedCall, FakeChatClient.Text("Echoed."));
+        harness.RoleOptions.Reasoning.Level = ReasoningLevel.Low;
+
+        await harness.RunAsync();
+
+        GlassCoder.Core.Metrics.RunMetrics metrics = harness.Metrics.Last.ShouldNotBeNull();
+        metrics.ReasoningCharacters.ShouldBe("Plan: call echo.".Length);
+        metrics.ReasoningSteps.ShouldBe(1);
+        metrics.ReasoningLevel.ShouldBe("Low");
+    }
+
+    [Fact]
+    public async Task Every_step_and_the_run_record_say_the_level_the_role_was_asked_at()
+    {
+        // The transcript file is what the retrospective reads, so the setting is on the record
+        // twice: on each step, and on the run. The words sent are the pipeline's to say, and the
+        // test harness has no pipeline stage, so here the request is null and the level is not.
+        Harness harness = new(FakeChatClient.ToolCall("echo"), FakeChatClient.Text("done"));
+        harness.RoleOptions.Reasoning.Level = ReasoningLevel.Off;
+
+        await harness.RunAsync();
+
+        harness.StepLogger.Steps.ShouldAllBe(step => step.ReasoningLevel == "Off");
+        harness.StepLogger.Run.ShouldNotBeNull().ReasoningLevel.ShouldBe("Off");
+    }
+
+    [Fact]
     public async Task A_step_without_reasoning_records_none()
     {
         Harness harness = new(FakeChatClient.Text("All done."));

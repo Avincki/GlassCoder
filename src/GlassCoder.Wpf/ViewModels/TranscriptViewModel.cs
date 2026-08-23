@@ -146,6 +146,29 @@ public sealed class StepRowViewModel
     /// <summary>Tokens for this step.</summary>
     public long Tokens => Record.TotalTokens ?? 0;
 
+    /// <summary>
+    /// How much the model thought before this step's answer, as recorded: a dash for none, the
+    /// reasoning's length otherwise, and "cut" when the output ceiling stopped it. The column that
+    /// explains a 70-second step whose tools column says nothing.
+    /// </summary>
+    public string Thinking
+    {
+        get
+        {
+            int length = Record.ResponseReasoning?.Length ?? 0;
+            bool cut = string.Equals(Record.FinishReason, "length", StringComparison.OrdinalIgnoreCase);
+            if (length == 0)
+            {
+                return cut ? "cut" : "-";
+            }
+
+            string size = length < 1000
+                ? length.ToString(CultureInfo.InvariantCulture)
+                : string.Create(CultureInfo.InvariantCulture, $"{length / 1000.0:F1}k");
+            return cut ? $"{size} cut" : size;
+        }
+    }
+
     /// <summary>Model latency for this step.</summary>
     public string Latency => Record.ModelLatencyMs.ToString("F0", CultureInfo.InvariantCulture) + " ms";
 

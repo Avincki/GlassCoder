@@ -311,6 +311,23 @@ public sealed class TaskSuiteAndAblationTests : IDisposable
     }
 
     [Fact]
+    public void The_reasoning_set_moves_exactly_the_workers_level_and_names_every_level()
+    {
+        StandardArms.Resolve("reasoning", out _).ShouldBe(StandardArms.Reasoning);
+
+        // Each arm names the level explicitly - the level is whatever the dialog last saved,
+        // and an arm that did not say would measure that - and moves nothing else.
+        foreach (AblationArm arm in StandardArms.Reasoning)
+        {
+            Dictionary<string, string?> moved = DifferencesFromBaseline(arm);
+            moved.Keys.ToList().ShouldBe(["GlassCoder:Models:Roles:worker:Reasoning:Level"], customMessage: arm.Name);
+        }
+
+        StandardArms.Reasoning.Select(a => a.Settings["GlassCoder:Models:Roles:worker:Reasoning:Level"])
+            .ShouldBe(["Off", "Low", "Medium", "High", "ServerDefault"]);
+    }
+
+    [Fact]
     public void Arm_names_are_unique_across_the_whole_catalogue()
     {
         StandardArms.All.Select(a => a.Name).Distinct(StringComparer.OrdinalIgnoreCase)

@@ -292,7 +292,7 @@ static async Task<int> RunAblationAsync(IHost host, HostCommand command, Cancell
     if (arms is null)
     {
         Console.Error.WriteLine($"No ablation arm named '{unknown}'.");
-        Console.Error.WriteLine($"Arms: {string.Join(", ", StandardArms.All.Select(a => a.Name))}. Sets: default, capabilities.");
+        Console.Error.WriteLine($"Arms: {string.Join(", ", StandardArms.All.Select(a => a.Name))}. Sets: default, capabilities, retrieval, reasoning.");
         return HostExitCode.ConfigurationError;
     }
 

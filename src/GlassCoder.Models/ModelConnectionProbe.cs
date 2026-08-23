@@ -1,6 +1,7 @@
 using System.ClientModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 using Anthropic;
 using Anthropic.Exceptions;
 using GlassCoder.Models.Configuration;
@@ -91,6 +92,13 @@ public sealed class ModelConnectionProbe : IModelConnectionProbe, IDisposable
         if (steps[^1].Outcome != ConnectionCheckOutcome.Failed)
         {
             steps.Add(await CompleteAsync(settings, apiKey, timeout, cancellationToken).ConfigureAwait(false));
+        }
+
+        if (steps[^1].Outcome != ConnectionCheckOutcome.Failed &&
+            settings.Reasoning.Level != ReasoningLevel.ServerDefault &&
+            settings.Transport == ModelTransport.OpenAI)
+        {
+            steps.Add(await CheckReasoningAsync(settings, apiKey, timeout, cancellationToken).ConfigureAwait(false));
         }
 
         return Report(role, steps, served, started);
@@ -216,7 +224,10 @@ public sealed class ModelConnectionProbe : IModelConnectionProbe, IDisposable
         // Deliberately the bare transport: no constrained decoding, no telemetry stage. This
         // step answers "can this endpoint, key and alias produce a completion", and a server
         // that rejects a guided-decoding property is a different problem with a different fix.
-        using IChatClient client = BuildBareClient(settings, apiKey, timeout);
+        // The one stage kept is the one that reads the thinking back out of the completion: a
+        // reasoning model spends a 16-token probe thinking, and "answered with no text" is the
+        // wrong thing to say about a server that answered.
+        using IChatClient client = new ReasoningContentChatClient(BuildBareClient(settings, apiKey, timeout));
 
         try
         {
@@ -239,7 +250,17 @@ public sealed class ModelConnectionProbe : IModelConnectionProbe, IDisposable
                     $" ({usage.InputTokenCount} prompt + {usage.OutputTokenCount} completion tokens)")
                 : string.Empty;
 
-            return string.IsNullOrEmpty(reply)
+            bool thought = response.Messages.SelectMany(m => m.Contents).OfType<TextReasoningContent>()
+                .Any(r => !string.IsNullOrWhiteSpace(r.Text));
+
+            return string.IsNullOrEmpty(reply) && thought
+                ? Step(
+                    "Completion",
+                    ConnectionCheckOutcome.Ok,
+                    $"The model was still thinking when the probe's token cap stopped it{tokens} - a reasoning model. " +
+                    "The Reasoning step says what the role's level does about that.",
+                    started)
+                : string.IsNullOrEmpty(reply)
                 ? Step("Completion", ConnectionCheckOutcome.Warning, $"The model answered with no text{tokens}.", started)
                 : Step(
                     "Completion",
@@ -260,7 +281,7 @@ public sealed class ModelConnectionProbe : IModelConnectionProbe, IDisposable
             return Step(
                 "Completion",
                 ConnectionCheckOutcome.Failed,
-                $"The server refused the completion ({ex.Status}): {Clip(ex.Message, 200)}",
+                $"The server refused the completion ({ex.Status}): {Clip(ServerMessage(ex), 200)}",
                 started);
         }
         catch (AnthropicApiException ex)
@@ -275,6 +296,129 @@ public sealed class ModelConnectionProbe : IModelConnectionProbe, IDisposable
         {
             return Step("Completion", ConnectionCheckOutcome.Failed, $"The call failed: {ex.Message}", started);
         }
+    }
+
+    /// <summary>
+    /// The reasoning rung: the same tiny completion, with the role's level said the way a run
+    /// would say it (HISTORY 2026-08-23).
+    /// <para>
+    /// A level is one request property in the server's own words, and the words differ by
+    /// server - vLLM 0.27 serving Qwen3.8 refuses <c>high</c> with a 400 that names the three it
+    /// knows. A run that hits that stops as ModelError on step 0; this is where the operator
+    /// hears it instead, next to the box they typed the word into. Only after the bare completion
+    /// passed, so a refused level is never mistaken for an unreachable server, and only for the
+    /// OpenAI transport, which is the one the level is said over.
+    /// </para>
+    /// </summary>
+    private static async Task<ConnectionCheckStep> CheckReasoningAsync(
+        ModelRoleOptions settings,
+        string? apiKey,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        long started = Stopwatch.GetTimestamp();
+
+        using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(timeout);
+
+        // The three stages a run's pipeline says and hears the level with, over the bare
+        // transport: the level becomes a request property, the property reaches the body, and
+        // the thinking comes back out of the completion under whichever name the server used.
+        using IChatClient client = new ReasoningChatClient(
+            new RequestPropertiesChatClient(
+                new ReasoningContentChatClient(BuildBareClient(settings, apiKey, timeout))),
+            settings);
+
+        ReasoningLevelOptions reasoning = settings.Reasoning;
+        string said = ((ReasoningChatClient)client).Describe() ?? "nothing sent";
+
+        try
+        {
+            ChatResponse response = await client.GetResponseAsync(
+                [new ChatMessage(ChatRole.User, Probe)],
+                new ChatOptions
+                {
+                    ModelId = settings.ModelAlias,
+                    MaxOutputTokens = 64,
+                    Temperature = settings.Temperature,
+                },
+                limit.Token).ConfigureAwait(false);
+
+            bool thought = response.Messages.SelectMany(m => m.Contents).OfType<TextReasoningContent>()
+                .Any(r => !string.IsNullOrWhiteSpace(r.Text));
+            string tokens = response.Usage is { OutputTokenCount: { } output }
+                ? string.Create(CultureInfo.InvariantCulture, $", {output} completion tokens")
+                : string.Empty;
+
+            return Step(
+                "Reasoning",
+                ConnectionCheckOutcome.Ok,
+                $"The server accepted {reasoning.Level} ({said}{tokens}" +
+                $"{(thought ? ", and the answer carried reasoning" : string.Empty)}).",
+                started);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return Step(
+                "Reasoning",
+                ConnectionCheckOutcome.Warning,
+                $"No answer within {timeout.TotalSeconds:F0} seconds at {reasoning.Level} ({said}).",
+                started);
+        }
+        catch (ClientResultException ex)
+        {
+            return Step(
+                "Reasoning",
+                ConnectionCheckOutcome.Failed,
+                $"The server refused {reasoning.Level} ({said}) with {ex.Status}: {Clip(ServerMessage(ex), 240)} " +
+                "Every run on this role would stop the same way; change the level, or the value sent for it.",
+                started);
+        }
+        catch (HttpRequestException ex)
+        {
+            return Step("Reasoning", ConnectionCheckOutcome.Failed, $"The call failed: {ex.Message}", started);
+        }
+    }
+
+    /// <summary>
+    /// What the server said, when it said anything: the <c>error.message</c> of an OpenAI-shaped
+    /// error body. The SDK's own message is "Service request failed. Status: 400", which names
+    /// the status and not the reason - and the reason is what the operator needs ("Unexpected
+    /// reasoning effort high. Supported types are xhigh (default), medium, and low.").
+    /// </summary>
+    private static string ServerMessage(ClientResultException ex)
+    {
+        try
+        {
+            BinaryData? content = ex.GetRawResponse()?.Content;
+            if (content is { } body && body.ToMemory().Length > 0)
+            {
+                using JsonDocument document = JsonDocument.Parse(body);
+                JsonElement root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object)
+                {
+                    if (root.TryGetProperty("error", out JsonElement error) &&
+                        error.ValueKind == JsonValueKind.Object &&
+                        error.TryGetProperty("message", out JsonElement nested) &&
+                        nested.GetString() is { Length: > 0 } nestedMessage)
+                    {
+                        return nestedMessage;
+                    }
+
+                    if (root.TryGetProperty("message", out JsonElement flat) &&
+                        flat.GetString() is { Length: > 0 } flatMessage)
+                    {
+                        return flatMessage;
+                    }
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Not JSON; the SDK's message is all there is.
+        }
+
+        return ex.Message;
     }
 
     /// <summary>The unadorned client for the completion step, in whichever shape the role speaks.</summary>

@@ -31,6 +31,8 @@ public sealed class MetricsRowViewModel
         CascadeRatio = runs.Average(r => r.CascadeRatio);
         CostUsd = runs.Sum(r => r.CostUsd);
         FreshRuns = runs.Count(r => r.ContextFresh == true);
+        StepsToSolve = runs.Average(r => r.Steps);
+        ThinkingCharacters = (long)runs.Average(r => r.ReasoningCharacters);
 
         // Bar width as a fraction of the widest row, so the chart needs no plotting library.
         TokenBar = maxTokens <= 0 ? 0 : TokensToSolve / maxTokens;
@@ -72,6 +74,21 @@ public sealed class MetricsRowViewModel
     /// <summary>Relative bar width, 0 to 1.</summary>
     public double TokenBar { get; }
 
+    /// <summary>Mean steps per run - the loop's own unit of work, which thinking cannot shorten.</summary>
+    public double StepsToSolve { get; }
+
+    /// <summary>
+    /// Mean characters of model reasoning per run. Characters, because the server's usage does
+    /// not break reasoning tokens out. The column the reasoning grouping is read with.
+    /// </summary>
+    public long ThinkingCharacters { get; }
+
+    /// <summary>Thinking formatted: a dash for none, otherwise rounded to the nearest thousand.</summary>
+    public string ThinkingText =>
+        ThinkingCharacters <= 0 ? "-"
+        : ThinkingCharacters < 1000 ? ThinkingCharacters.ToString(CultureInfo.InvariantCulture)
+        : string.Create(CultureInfo.InvariantCulture, $"{ThinkingCharacters / 1000.0:F1}k");
+
     /// <summary>pass@1 formatted, or a dash when ungraded.</summary>
     public string PassAtOneText =>
         PassAtOne is null ? "-" : PassAtOne.Value.ToString("P0", CultureInfo.InvariantCulture);
@@ -107,7 +124,7 @@ public sealed class MetricsViewModel : ViewModelBase
     public ObservableCollection<MetricsRowViewModel> Rows { get; } = [];
 
     /// <summary>How rows are grouped.</summary>
-    public IReadOnlyList<string> Groupings { get; } = ["Arm", "Task", "Source"];
+    public IReadOnlyList<string> Groupings { get; } = ["Arm", "Task", "Source", "Reasoning"];
 
     /// <summary>Selected grouping.</summary>
     public string GroupBy
@@ -169,6 +186,10 @@ public sealed class MetricsViewModel : ViewModelBase
         {
             "Task" => m => m.TaskId,
             "Source" => m => m.Source,
+
+            // The level the worker was asked to think at. Runs from before the level was recorded
+            // group as "unknown" rather than being dropped - they are still runs.
+            "Reasoning" => m => m.ReasoningLevel ?? "unknown",
             _ => m => m.Arm ?? m.Source,
         };
 

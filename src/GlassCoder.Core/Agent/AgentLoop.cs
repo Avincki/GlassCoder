@@ -127,7 +127,12 @@ public sealed class AgentLoop : IAgentLoop
             : await _identity.ResolveAsync(role, cancellationToken).ConfigureAwait(false);
 
         RunBudget budget = new(limits, roleOptions, _time);
-        RunMetricsCollector metrics = new();
+        RunMetricsCollector metrics = new() { ReasoningLevel = roleOptions.Reasoning.Level.ToString() };
+
+        // The level the role is asked at, and the words it is said in - on every step, for the
+        // same reason the checkpoint is: what a run was asked then, not what the role is set to now.
+        string reasoningLevel = roleOptions.Reasoning.Level.ToString();
+        string? reasoningRequest = client.GetService<ReasoningChatClient>()?.Describe();
 
         // Tools need to know which run they are serving without it being threaded through every
         // signature, and each run starts from a blank plan.
@@ -216,6 +221,8 @@ public sealed class AgentLoop : IAgentLoop
             StepContext step = new(request, role, budget.Steps, _time.GetUtcNow(), requestProperties, checkpoint)
             {
                 Context = window,
+                ReasoningLevel = reasoningLevel,
+                ReasoningRequest = reasoningRequest,
             };
 
             // Think.
@@ -248,6 +255,7 @@ public sealed class AgentLoop : IAgentLoop
 
             TimeSpan modelLatency = Stopwatch.GetElapsedTime(modelStart);
             budget.AddUsage(response.Usage);
+            metrics.ObserveReasoning(ReasoningLength(response));
 
             // The prompt recorded in the transcript is the window that was actually sent, and it
             // must be a snapshot: when the window is not compacted it *is* the history list, and
@@ -559,6 +567,8 @@ public sealed class AgentLoop : IAgentLoop
             TaskId = request.TaskId,
             Role = role,
             CriticRole = request.CriticRole,
+            ReasoningLevel = reasoningLevel,
+            ReasoningRequest = reasoningRequest,
             Attempt = request.Attempt,
             Goal = request.Goal,
             SystemPrompt = request.SystemPrompt ?? limits.SystemPrompt,
@@ -1176,6 +1186,10 @@ public sealed class AgentLoop : IAgentLoop
     /// <summary>Reasoning kept per step in the transcript; beyond this the head and tail are kept.</summary>
     private const int MaxReasoningCharacters = 12_000;
 
+    /// <summary>The uncapped length of a response's reasoning, for the metrics; zero when there is none.</summary>
+    private static long ReasoningLength(ChatResponse response) =>
+        response.Messages.SelectMany(m => m.Contents).OfType<TextReasoningContent>().Sum(r => (long)(r.Text?.Length ?? 0));
+
     /// <summary>
     /// The model's reasoning for a response, as one string, capped with its head and tail.
     /// <para>
@@ -1302,6 +1316,8 @@ public sealed class AgentLoop : IAgentLoop
             ModelLatencyMs = modelLatency.TotalMilliseconds,
             StepLatencyMs = (_time.GetUtcNow() - step.StartedAt).TotalMilliseconds,
             FinishReason = response?.FinishReason?.Value,
+            ReasoningLevel = step.ReasoningLevel,
+            ReasoningRequest = step.ReasoningRequest,
             EstimatedContextTokens = step.Context?.EstimatedTokens,
             ContextCompacted = step.Context?.Compacted ?? false,
             Outcome = outcome,
@@ -1411,6 +1427,12 @@ public sealed class AgentLoop : IAgentLoop
         string? Checkpoint = null)
     {
         public IReadOnlyList<ChatMessage>? Prompt { get; init; }
+
+        /// <summary>The reasoning level the role was asked at, by name.</summary>
+        public string? ReasoningLevel { get; init; }
+
+        /// <summary>The level as said on the wire, or null when nothing was said.</summary>
+        public string? ReasoningRequest { get; init; }
 
         public AssembledContext? Context { get; init; }
     }

@@ -496,7 +496,9 @@ public static class RetrospectiveTranscript
     /// <param name="Subject">Whether this is the run the retrospective was taken on.</param>
     /// <param name="Prologue">The header, the goal and the plan - everything before the steps.</param>
     /// <param name="Blocks">One rendered block per step, in order.</param>
-    private sealed record Section(string RunId, int Number, bool Subject, string Prologue, List<string> Blocks)
+    /// <param name="ReasoningLevels">The levels its roles were asked at, as "role Level" - null when no step says.</param>
+    private sealed record Section(
+        string RunId, int Number, bool Subject, string Prologue, List<string> Blocks, string? ReasoningLevels = null)
     {
         /// <summary>What this run's steps would cost in full, which is its claim on the budget.</summary>
         public int Weight { get; } = Blocks.Sum(b => b.Length);
@@ -580,7 +582,7 @@ public static class RetrospectiveTranscript
             {
                 head.AppendLine("_No steps were recorded for this run in this session._");
                 head.AppendLine();
-                sections.Add(new Section(runId, outside ? 0 : numbered, subject, head.ToString(), []));
+                sections.Add(new Section(runId, outside ? 0 : numbered, subject, head.ToString(), [], AskedLevels(mine)));
                 continue;
             }
 
@@ -606,7 +608,7 @@ public static class RetrospectiveTranscript
                 rendered.Add(RenderStep(step, ref plan, nameModels));
             }
 
-            sections.Add(new Section(runId, outside ? 0 : numbered, subject, head.ToString(), rendered));
+            sections.Add(new Section(runId, outside ? 0 : numbered, subject, head.ToString(), rendered, AskedLevels(mine)));
         }
 
         return sections;
@@ -644,6 +646,19 @@ public static class RetrospectiveTranscript
                 $"- Models that answered, across the session: {string.Join(", ", models)}");
         }
 
+        // The levels, where the session ran at more than one. Two runs at different levels are
+        // two experiments, the way two models are, and the reader is told so once, at the top.
+        List<string> levels = [.. sections
+            .Where(s => s.Number > 0 && !string.IsNullOrWhiteSpace(s.ReasoningLevels))
+            .Select(s => s.ReasoningLevels!)
+            .Distinct(StringComparer.Ordinal)];
+        if (levels.Count > 1)
+        {
+            text.AppendLine(
+                $"- Reasoning levels differ between runs: {string.Join(" · ", levels)}. A difference between " +
+                "those runs may be the level rather than the harness; say so where it could be.");
+        }
+
         text.AppendLine();
 
         // Said once, at the top, where it changes how everything below is read. This harness
@@ -677,6 +692,7 @@ public static class RetrospectiveTranscript
     /// <param name="Tokens">Total tokens across the run.</param>
     /// <param name="Goal">The goal it was given, when something recorded one.</param>
     /// <param name="Models">Which models answered in it, in the order they first did.</param>
+    /// <param name="Reasoning">What it was asked to think and what it thought, from <see cref="ReasoningInUse"/>; null when nothing says.</param>
     private sealed record RunHeader(
         string RunId,
         string TaskId,
@@ -684,7 +700,8 @@ public static class RetrospectiveTranscript
         int Steps,
         long Tokens,
         string? Goal,
-        IReadOnlyList<ModelInUse> Models);
+        IReadOnlyList<ModelInUse> Models,
+        string? Reasoning = null);
 
     /// <summary>
     /// What is known about one run, from whichever record carries it: the request for the run the
@@ -695,6 +712,7 @@ public static class RetrospectiveTranscript
         string runId, IReadOnlyList<StepRecord> steps, RunRecord? record, RetrospectiveRequest? request)
     {
         IReadOnlyList<ModelInUse> models = ModelsInUse(steps);
+        string? reasoning = ReasoningInUse(steps);
 
         if (request is not null)
         {
@@ -708,13 +726,14 @@ public static class RetrospectiveTranscript
 
                 // The steps win over the request even for the subject run: the request describes
                 // the run, but only the steps witnessed which model answered.
-                models.Count > 0 ? models : request.Models);
+                models.Count > 0 ? models : request.Models,
+                reasoning);
         }
 
         if (record is not null)
         {
             return new RunHeader(
-                runId, record.TaskId, record.StopReason, record.Steps, record.TotalTokens, record.Goal, models);
+                runId, record.TaskId, record.StopReason, record.Steps, record.TotalTokens, record.Goal, models, reasoning);
         }
 
         return new RunHeader(
@@ -727,7 +746,96 @@ public static class RetrospectiveTranscript
             steps.Count,
             steps.Sum(s => s.TotalTokens ?? 0),
             null,
-            models);
+            models,
+            reasoning);
+    }
+
+    /// <summary>
+    /// What the run was asked to think, and what it thought, read off its steps (HISTORY
+    /// 2026-08-23): the level and the wire words per role, then the thinking the server returned
+    /// - characters, steps, and how many the output ceiling cut. Null when no step says anything
+    /// about reasoning, which is every run recorded before the level was.
+    /// <para>
+    /// Off the steps and not off configuration, for the reason the models are: a reviewer
+    /// comparing two runs needs what each was asked <em>then</em>. And beside the models on
+    /// purpose - a run whose worker thought for 12,000 characters on step 0 and one whose worker
+    /// did not are two different experiments, and a retrospective that did not say which it was
+    /// reading would attribute the difference to the harness.
+    /// </para>
+    /// </summary>
+    /// <summary>The levels a run's roles were asked at, as "role Level" joined - the session header's unit of comparison.</summary>
+    private static string? AskedLevels(IReadOnlyList<StepRecord> steps)
+    {
+        List<string> asked = [.. steps
+            .Where(s => !string.IsNullOrWhiteSpace(s.ReasoningLevel) &&
+                        !string.Equals(s.Role, OperatorRole, StringComparison.OrdinalIgnoreCase))
+            .Select(s => $"{s.Role} {s.ReasoningLevel}")
+            .Distinct(StringComparer.Ordinal)];
+        return asked.Count == 0 ? null : string.Join(", ", asked);
+    }
+
+    /// <param name="steps">The run's steps.</param>
+    public static string? ReasoningInUse(IReadOnlyList<StepRecord> steps)
+    {
+        ArgumentNullException.ThrowIfNull(steps);
+
+        List<string> asked = [];
+        HashSet<(string Role, string Level, string? Request)> seen = [];
+        long characters = 0;
+        int thought = 0;
+        int cut = 0;
+        int counted = 0;
+
+        foreach (StepRecord step in steps)
+        {
+            if (string.Equals(step.Role, OperatorRole, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            counted++;
+
+            if (!string.IsNullOrWhiteSpace(step.ReasoningLevel) &&
+                seen.Add((step.Role, step.ReasoningLevel, step.ReasoningRequest)))
+            {
+                asked.Add(string.IsNullOrWhiteSpace(step.ReasoningRequest)
+                    ? $"{step.Role} {step.ReasoningLevel} (nothing sent)"
+                    : $"{step.Role} {step.ReasoningLevel}, sent as `{step.ReasoningRequest}`");
+            }
+
+            int length = step.ResponseReasoning?.Length ?? 0;
+            if (length > 0)
+            {
+                characters += length;
+                thought++;
+            }
+
+            if (string.Equals(step.FinishReason, "length", StringComparison.OrdinalIgnoreCase) &&
+                step.ToolCalls.Count == 0)
+            {
+                cut++;
+            }
+        }
+
+        if (asked.Count == 0 && thought == 0 && cut == 0)
+        {
+            return null;
+        }
+
+        StringBuilder text = new();
+        text.Append(asked.Count > 0 ? string.Join("; ", asked) : "level not recorded");
+
+        text.Append(thought == 0
+            ? string.Create(CultureInfo.InvariantCulture, $" · no reasoning returned in {counted} steps")
+            : string.Create(CultureInfo.InvariantCulture, $" · thinking returned: {characters:N0} characters over {thought} of {counted} steps"));
+
+        if (cut > 0)
+        {
+            text.Append(string.Create(CultureInfo.InvariantCulture,
+                $" · {cut} step{(cut == 1 ? string.Empty : "s")} cut off by the output ceiling before any tool call"));
+        }
+
+        return text.ToString();
     }
 
     private static void AppendRunHeader(StringBuilder text, RunHeader run, int number, int total, bool subject)
@@ -743,6 +851,11 @@ public static class RetrospectiveTranscript
         if (run.Models.Count > 0)
         {
             text.AppendLine(CultureInfo.InvariantCulture, $"- Models: {string.Join(", ", run.Models)}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(run.Reasoning))
+        {
+            text.AppendLine(CultureInfo.InvariantCulture, $"- Reasoning: {run.Reasoning}");
         }
 
         if (subject)
@@ -1039,6 +1152,45 @@ public static class RetrospectiveTranscript
     }
 
     /// <summary>
+    /// What the model thought before the step's answer, by size - and, where the thinking was the
+    /// whole output, by content. A step that carried a tool call gets its length and nothing
+    /// more: the call is what mattered and the thinking is cheap to count. A step the ceiling cut
+    /// off, or that answered with neither call nor text, gets its head and tail as well - that is
+    /// the step whose seventy seconds the digest otherwise cannot explain, and the tail is what
+    /// the model was doing when it was stopped (run 6c0e598f: the same sentence 43 times).
+    /// </summary>
+    private static void AppendThinking(StringBuilder text, StepRecord step)
+    {
+        int length = step.ResponseReasoning?.Length ?? 0;
+        bool cut = string.Equals(step.FinishReason, "length", StringComparison.OrdinalIgnoreCase);
+        if (length == 0 && !cut)
+        {
+            return;
+        }
+
+        bool silent = step.ToolCalls.Count == 0 && string.IsNullOrWhiteSpace(step.ResponseText);
+        string size = length == 0 ? "no reasoning returned" : $"{length:N0} characters of reasoning";
+        string fate = cut
+            ? silent ? ", cut off by the output ceiling before any tool call or answer" : ", cut off by the output ceiling"
+            : string.Empty;
+        text.AppendLine(CultureInfo.InvariantCulture, $"- thinking: {size}{fate}");
+
+        if (length > 0 && (cut || silent))
+        {
+            string reasoning = step.ResponseReasoning!;
+            if (reasoning.Length <= 480)
+            {
+                text.AppendLine(CultureInfo.InvariantCulture, $"  - it read: {OneLine(reasoning, 480)}");
+            }
+            else
+            {
+                text.AppendLine(CultureInfo.InvariantCulture, $"  - it began: {OneLine(reasoning[..240], 240)}");
+                text.AppendLine(CultureInfo.InvariantCulture, $"  - it ended: {OneLine(reasoning[^240..], 240)}");
+            }
+        }
+    }
+
+    /// <summary>
     /// Whether the failure detail is the sentence already on the line above, so that printing it
     /// again would be duplication rather than information. A prefixed error code still counts as
     /// the same sentence - the code is on the record either way.
@@ -1081,6 +1233,8 @@ public static class RetrospectiveTranscript
         {
             text.AppendLine(CultureInfo.InvariantCulture, $"> {OneLine(step.ResponseText, 400)}");
         }
+
+        AppendThinking(text, step);
 
         foreach (ToolCallRecord call in step.ToolCalls)
         {

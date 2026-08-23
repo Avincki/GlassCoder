@@ -86,6 +86,14 @@ public sealed class FakeOpenAiServer : IDisposable
     /// </summary>
     public int ChatStatusCode { get; set; } = 200;
 
+    /// <summary>
+    /// Refuses one completion on its body: given the request JSON, return an error body to answer
+    /// it with <c>400</c>, or null to let it through. For a server that accepts the plain
+    /// completion and rejects the one carrying a property it does not know - vLLM's
+    /// "Unexpected reasoning effort high" - which a global status code cannot fake.
+    /// </summary>
+    public Func<string, string?>? RefuseChat { get; set; }
+
     /// <summary>Body sent with a non-200 <see cref="ChatStatusCode"/>. Shaped like vLLM's.</summary>
     public string ChatErrorBody { get; set; } =
         """{"object":"error","message":"This model's maximum context length is 8192 tokens.","type":"BadRequestError","code":400}""";
@@ -273,8 +281,15 @@ public sealed class FakeOpenAiServer : IDisposable
                     AuthorizationHeaders.Add(received.Authorization);
                 }
                 int status = modelList ? ModelsStatusCode : ChatStatusCode;
+                string? refusal = modelList || status != 200 ? null : RefuseChat?.Invoke(received.Body);
+                if (refusal is not null)
+                {
+                    status = 400;
+                }
+
                 byte[] payload = Encoding.UTF8.GetBytes(
                     modelList ? ModelList(status)
+                    : refusal is not null ? refusal
                     : status == 200 ? Next()
                     : ChatErrorBody);
                 string headers =

@@ -49,6 +49,23 @@ public sealed class ReasoningChatClient : DelegatingChatClient
         base.GetStreamingResponseAsync(messages, Apply(options), cancellationToken);
 
     /// <summary>
+    /// The level as it is said on the wire - <c>chat_template_kwargs={"enable_thinking": false}</c>,
+    /// <c>reasoning_effort="xhigh"</c> - or null at <see cref="ReasoningLevel.ServerDefault"/>, where
+    /// nothing is said. What the transcript records beside the level name, so a reader of a run
+    /// sees the words the server was given and not only the harness's name for them.
+    /// </summary>
+    public string? Describe()
+    {
+        ReasoningLevel level = _reasoning.Level;
+        return level switch
+        {
+            ReasoningLevel.ServerDefault => null,
+            ReasoningLevel.Off => $"{_reasoning.OffPropertyName}={_reasoning.OffPropertyValue}",
+            _ => $"{_reasoning.EffortPropertyName}=\"{_reasoning.EffortValue(level)}\"",
+        };
+    }
+
+    /// <summary>
     /// The options with the level written as request properties. At
     /// <see cref="ReasoningLevel.ServerDefault"/> the options pass through untouched, which is
     /// what lets a role's own request properties say what this setting has no name for.

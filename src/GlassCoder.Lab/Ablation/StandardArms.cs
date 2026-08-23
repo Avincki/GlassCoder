@@ -84,6 +84,48 @@ public static class StandardArms
             ($"{OrchestrationOptions.SectionName}:Enabled", "true"),
             ($"{SandboxOptions.SectionName}:EnableBashTool", "true")));
 
+    /// <summary>
+    /// Model lever: where does the thinking happen - inside the model's think block, or in the
+    /// harness's visible loop? (HISTORY 2026-08-23.)
+    /// <para>
+    /// One arm per level, each naming the level explicitly, because the level is whatever the
+    /// desktop dialog last saved and an arm that did not say would measure that instead. Read
+    /// pass@1, steps, tokens-to-solve and wall-clock across the five: the hypothesis the worker
+    /// ships on - Off, because its output per call is one tool call and thinking that is not
+    /// written into the conversation is gone when the call ends - is a hypothesis, and this is
+    /// the table that tests it. <c>reasoning-high</c> sends the role's configured HighValue;
+    /// vLLM 0.27 serving Qwen3.8 wants <c>xhigh</c> there and refuses <c>high</c>.
+    /// </para>
+    /// </summary>
+    public static AblationArm ReasoningOff { get; } = new(
+        "reasoning-off",
+        "Worker thinking off. Watch wall-clock, tokens-to-solve and pass@1 against the other levels.",
+        Lever(ReasoningLevelKey, nameof(ReasoningLevel.Off)));
+
+    /// <inheritdoc cref="ReasoningOff" />
+    public static AblationArm ReasoningLow { get; } = new(
+        "reasoning-low",
+        "Worker at the server's lowest thinking effort.",
+        Lever(ReasoningLevelKey, nameof(ReasoningLevel.Low)));
+
+    /// <inheritdoc cref="ReasoningOff" />
+    public static AblationArm ReasoningMedium { get; } = new(
+        "reasoning-medium",
+        "Worker at the server's middle thinking effort.",
+        Lever(ReasoningLevelKey, nameof(ReasoningLevel.Medium)));
+
+    /// <inheritdoc cref="ReasoningOff" />
+    public static AblationArm ReasoningHigh { get; } = new(
+        "reasoning-high",
+        "Worker at the server's highest thinking effort, as the role's HighValue names it.",
+        Lever(ReasoningLevelKey, nameof(ReasoningLevel.High)));
+
+    /// <inheritdoc cref="ReasoningOff" />
+    public static AblationArm ReasoningServerDefault { get; } = new(
+        "reasoning-server-default",
+        "Worker thinking left to the server: nothing sent about it.",
+        Lever(ReasoningLevelKey, nameof(ReasoningLevel.ServerDefault)));
+
     /// <summary>Knowledge lever: does authoritative documentation change what the worker writes?</summary>
     public static AblationArm WithLearn { get; } = new(
         "with-learn",
@@ -174,6 +216,9 @@ public static class StandardArms
         };
 
     /// <summary>The explicit baseline with one key moved - which is what "one lever" means.</summary>
+    /// <summary>The worker's reasoning level, the one key every reasoning arm moves.</summary>
+    private const string ReasoningLevelKey = ModelsOptions.SectionName + ":Roles:worker:Reasoning:Level";
+
     private static Dictionary<string, string?> Lever(string key, string? value) => Levers((key, value));
 
     /// <summary>The explicit baseline with several keys moved, for the combination arms.</summary>
@@ -260,6 +305,19 @@ public static class StandardArms
         GitHubToolsOnly,
     ];
 
+    /// <summary>
+    /// The reasoning grid: the worker at every level the setting has a name for. The row the
+    /// worker ships on is <c>reasoning-off</c>; the others are what it is read against.
+    /// </summary>
+    public static IReadOnlyList<AblationArm> Reasoning { get; } =
+    [
+        ReasoningOff,
+        ReasoningLow,
+        ReasoningMedium,
+        ReasoningHigh,
+        ReasoningServerDefault,
+    ];
+
     /// <summary>Every named arm, for selection by name.</summary>
     public static IReadOnlyList<AblationArm> All { get; } =
     [
@@ -278,10 +336,16 @@ public static class StandardArms
         WithOrchestration,
         WithBash,
         AllCapabilities,
+        ReasoningOff,
+        ReasoningLow,
+        ReasoningMedium,
+        ReasoningHigh,
+        ReasoningServerDefault,
     ];
 
     /// <summary>
-    /// Resolves an arm selection: a set name (<c>default</c> or <c>capabilities</c>) or
+    /// Resolves an arm selection: a set name (<c>default</c>, <c>capabilities</c>,
+    /// <c>retrieval</c> or <c>reasoning</c>) or
     /// comma-separated arm names, deduplicated in the order given. Null or blank selects
     /// <see cref="Default"/>.
     /// </summary>
@@ -304,6 +368,11 @@ public static class StandardArms
         if (selection.Equals("retrieval", StringComparison.OrdinalIgnoreCase))
         {
             return Retrieval;
+        }
+
+        if (selection.Equals("reasoning", StringComparison.OrdinalIgnoreCase))
+        {
+            return Reasoning;
         }
 
         List<AblationArm> arms = [];

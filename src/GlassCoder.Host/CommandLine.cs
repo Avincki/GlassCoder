@@ -59,7 +59,8 @@ public static class CommandLine
           --task <id>       Task identifier recorded in metrics and transcripts.
           --suite-task <id> Run one suite task instead of all of them.
           --arms <names>    Ablation arms: comma-separated arm names, or a set -
-                            'default' (the harness levers) or 'capabilities' (each
+                            'default' (the harness levers), 'reasoning' (the worker at
+                            every thinking level), or 'capabilities' (each
                             dormant capability alone, then all together).
           --work <dir>      Where suite fixtures are materialised.
           --plan <path>     Workplan to execute, one unticked task at a time. A task's box is

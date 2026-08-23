@@ -29,6 +29,18 @@ public sealed record RunRecord
     /// </summary>
     public string? CriticRole { get; init; }
 
+    /// <summary>
+    /// The reasoning level the worker role was asked at, by name, and - in
+    /// <see cref="ReasoningRequest"/> - the words it was said in on the wire (HISTORY 2026-08-23).
+    /// On the run record as well as on every step, so the transcript file says it where a reader
+    /// of the run looks first, and a run cut short before its first step still says what it was
+    /// going to be asked.
+    /// </summary>
+    public string? ReasoningLevel { get; init; }
+
+    /// <inheritdoc cref="ReasoningLevel" />
+    public string? ReasoningRequest { get; init; }
+
     /// <summary>Which attempt at the task this run was. 1 unless something re-ran it.</summary>
     public int Attempt { get; init; } = 1;
 

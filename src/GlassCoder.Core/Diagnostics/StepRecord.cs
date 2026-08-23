@@ -242,6 +242,21 @@ public sealed record StepRecord
     /// <summary>Finish reason the server reported.</summary>
     public string? FinishReason { get; init; }
 
+    /// <summary>
+    /// The reasoning level the role was asked at for this step, by name - Off, Low, Medium, High,
+    /// ServerDefault - and, in <see cref="ReasoningRequest"/>, the words it was said in on the
+    /// wire (HISTORY 2026-08-23). On the step rather than in configuration, for the reason the
+    /// checkpoint is: configuration says what a role is set to now, the step says what it was
+    /// asked then, and a retrospective comparing two runs needs then.
+    /// </summary>
+    public string? ReasoningLevel { get; init; }
+
+    /// <summary>
+    /// How the level was said on the wire - <c>chat_template_kwargs={"enable_thinking": false}</c>,
+    /// <c>reasoning_effort="xhigh"</c> - or null when nothing was said about it.
+    /// </summary>
+    public string? ReasoningRequest { get; init; }
+
     /// <summary>Estimated size of the window that was sent, for context-budget analysis.</summary>
     public int? EstimatedContextTokens { get; init; }
 

@@ -82,8 +82,32 @@ a level removes a hand-set value for the other key - which today's transport car
 step's `RequestProperties` records. Deliberately not `ChatOptions.Reasoning`: the OpenAI client
 would choose the wire string, and that string is the one thing the operator has to be able to
 choose. Shipped: worker Off, critic ServerDefault (phi-4 has no thinking mode; the reasoning arm
-set is where a thinking critic's level should be measured, not guessed). Not yet: the Settings
-dialog combo, the reasoning share in the metrics, the `reasoning` arm set.
+set is where a thinking critic's level should be measured, not guessed).
+
+**And the rest of it, the same evening.** The role card has a Reasoning group: the level as a
+combo, the wire words beside it, and Test now has a fifth rung that sends the level the way a run
+would and quotes the server - live against thebeast, `xhigh` reads "accepted High (35 completion
+tokens, and the answer carried reasoning)" and `high` reads the server's own "Unexpected reasoning
+effort high. Supported types are xhigh (default), medium, and low." The bare Completion rung
+learned that a thinking model spends a 16-token probe thinking and stopped calling that "no text".
+`RunMetrics` carries `ReasoningCharacters`, `ReasoningSteps` and `ReasoningLevel` (characters,
+because the server's usage does not break reasoning tokens out and an estimate would look
+measured); the Metrics tab groups by Reasoning and shows Steps and Thinking columns; the transcript
+row has a Thinking column - `12.0k cut` is what run b1b9763c's step 0 now reads as. And the Lab has
+the `reasoning` arm set: off / low / medium / high / server-default, each naming the worker's level
+and moving nothing else. `glasscoder ablate --arms reasoning` fills the table the hypothesis is
+waiting on.
+
+**The transcript file says it, twice.** Alex: the transcript the retrospective reads must carry the
+reasoning settings. Every `StepRecord` and the `RunRecord` now carry `ReasoningLevel` (the name) and
+`ReasoningRequest` (the words it went out as - `chat_template_kwargs={"enable_thinking": false}`,
+`reasoning_effort="xhigh"`, null when nothing was said), read off the pipeline stage the way the
+checkpoint is read off the server: what the run was asked *then*. The digest renders a `Reasoning:`
+line in each run header (level, words, characters thought over how many steps, how many steps the
+ceiling cut), a `thinking:` line per step - with the head and tail of the thinking where it was
+the whole output - and one flag at the top when runs in a session were at different levels, beside
+the one about different models and for the same reason. The plain-text transcript names the level
+and each step's thinking. Checked on a live run: both records in the JSONL carry it.
 
 **Open, and load-bearing:** `ConstrainedDecoding.StrictToolSchemasPropertyName` defaults to
 `strictJsonSchema`, and Microsoft.Extensions.AI 10.8.1 reads `strict` - probed at the wire: with

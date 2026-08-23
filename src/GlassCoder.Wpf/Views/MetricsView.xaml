@@ -40,7 +40,11 @@
           </DataGridTemplateColumn.CellTemplate>
         </DataGridTemplateColumn>
 
+        <DataGridTextColumn Header="Steps" Binding="{Binding StepsToSolve, StringFormat={}{0:F0}}" Width="55" />
         <DataGridTextColumn Header="Wall-clock" Binding="{Binding WallClockSeconds, StringFormat={}{0:F1}s}" Width="80" />
+        <!-- Characters of model reasoning per run. With the Reasoning grouping this is the table
+             the reasoning ablation arms fill: what thinking inside the model costs and buys. -->
+        <DataGridTextColumn Header="Thinking" Binding="{Binding ThinkingText}" Width="70" />
         <DataGridTextColumn Header="Compile err/edit" Binding="{Binding CompileErrorRate, StringFormat={}{0:F2}}" Width="100" />
         <DataGridTextColumn Header="Recovery" Binding="{Binding RecoveryRate, StringFormat=P0}" Width="75" />
         <DataGridTextColumn Header="Cascade" Binding="{Binding CascadeRatio, StringFormat={}{0:F1}}" Width="70" />

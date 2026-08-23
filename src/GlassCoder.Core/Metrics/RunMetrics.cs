@@ -113,6 +113,25 @@ public sealed record RunMetrics
     /// <summary>Rungs that ran, failed nothing and verified nothing - test runs that found no test.</summary>
     public int UnverifiedVerifications { get; init; }
 
+    /// <summary>
+    /// What the model thought this run, and at which level it was asked to (HISTORY 2026-08-23).
+    /// <para>
+    /// Characters of reasoning the server returned across every step, and how many steps
+    /// carried any - characters, because the server's usage does not break reasoning tokens out
+    /// and an estimate would be a number that looks measured. The level is the role's
+    /// <c>Reasoning.Level</c> as the run was asked, so the metrics table can group runs by it:
+    /// that table is the one the reasoning ablation arms exist to fill, and the lesson it shows is
+    /// whether thinking inside the model buys anything the harness's visible loop does not.
+    /// </para>
+    /// </summary>
+    public long ReasoningCharacters { get; init; }
+
+    /// <inheritdoc cref="ReasoningCharacters" />
+    public int ReasoningSteps { get; init; }
+
+    /// <inheritdoc cref="ReasoningCharacters" />
+    public string? ReasoningLevel { get; init; }
+
     /// <summary>Edits applied.</summary>
     public required int Edits { get; init; }
 

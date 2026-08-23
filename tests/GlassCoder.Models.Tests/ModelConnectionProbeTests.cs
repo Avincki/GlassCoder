@@ -30,6 +30,83 @@ public sealed class ModelConnectionProbeTests
     }
 
     [Fact]
+    public async Task A_reasoning_level_the_server_accepts_is_reported_with_what_was_sent()
+    {
+        using FakeOpenAiServer server = new();
+        server.EnqueueText("pong");
+        server.EnqueueReasoning("a short thought", "pong", "stop", completionTokens: 12);
+        using ModelConnectionProbe probe = new();
+        ModelRoleOptions role = Role(server);
+        role.Reasoning.Level = ReasoningLevel.High;
+        role.Reasoning.HighValue = "xhigh";
+
+        ConnectionCheckResult result = await probe.CheckAsync("worker", role);
+
+        result.Outcome.ShouldBe(ConnectionCheckOutcome.Ok);
+        result.Steps.Select(step => step.Name).ShouldBe(["Settings", "Server", "Alias", "Completion", "Reasoning"]);
+        result.Steps[^1].Detail.ShouldContain("accepted High");
+        result.Steps[^1].Detail.ShouldContain("reasoning_effort=\"xhigh\"");
+        result.Steps[^1].Detail.ShouldContain("carried reasoning");
+
+        // The level rode the second request, not the bare completion.
+        server.Request(0).TryGetProperty("reasoning_effort", out _).ShouldBeFalse();
+        server.Request(1).GetProperty("reasoning_effort").GetString().ShouldBe("xhigh");
+    }
+
+    [Fact]
+    public async Task A_reasoning_level_the_server_refuses_fails_the_check_and_quotes_the_server()
+    {
+        // vLLM 0.27 serving Qwen3.8: "high" is refused with a 400 that names the three it knows.
+        // A run would stop as ModelError on step 0; the operator hears it here instead.
+        using FakeOpenAiServer server = new();
+        server.EnqueueText("pong");
+        server.RefuseChat = body => body.Contains("reasoning_effort", StringComparison.Ordinal)
+            ? """{"object":"error","message":"Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.","type":"BadRequestError","code":400}"""
+            : null;
+        using ModelConnectionProbe probe = new();
+        ModelRoleOptions role = Role(server);
+        role.Reasoning.Level = ReasoningLevel.High;
+
+        ConnectionCheckResult result = await probe.CheckAsync("worker", role);
+
+        result.Outcome.ShouldBe(ConnectionCheckOutcome.Failed);
+        result.Steps[^1].Name.ShouldBe("Reasoning");
+        result.Steps[^1].Detail.ShouldContain("refused High");
+        result.Steps[^1].Detail.ShouldContain("Supported types are xhigh");
+        result.Steps[^2].Outcome.ShouldBe(ConnectionCheckOutcome.Ok, "the bare completion passed before the level was tried");
+    }
+
+    [Fact]
+    public async Task A_thinking_model_that_ran_out_of_probe_tokens_is_not_a_warning()
+    {
+        // Sixteen tokens of reasoning and no text is what a reasoning model does with a
+        // sixteen-token probe. The server answered; saying "no text" would send the operator
+        // looking for a fault that is not there.
+        using FakeOpenAiServer server = new();
+        server.EnqueueReasoning("The user wants pong. I should", "", "length", completionTokens: 16);
+        using ModelConnectionProbe probe = new();
+
+        ConnectionCheckResult result = await probe.CheckAsync("worker", Role(server));
+
+        ConnectionCheckStep completion = result.Steps.Single(step => step.Name == "Completion");
+        completion.Outcome.ShouldBe(ConnectionCheckOutcome.Ok);
+        completion.Detail.ShouldContain("still thinking");
+    }
+
+    [Fact]
+    public async Task Server_default_reasoning_adds_no_step()
+    {
+        using FakeOpenAiServer server = new();
+        server.EnqueueText("pong");
+        using ModelConnectionProbe probe = new();
+
+        ConnectionCheckResult result = await probe.CheckAsync("worker", Role(server));
+
+        result.Steps.Select(step => step.Name).ShouldNotContain("Reasoning");
+        server.Requests.Count.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task The_configured_key_is_sent_to_the_server()
     {
         using FakeOpenAiServer server = new();
