@@ -67,8 +67,35 @@ below exists.
   the same predicate the completion critique's own flag used, extracted so the two cannot disagree
   again. Available to any probe that typed without reading since the probe shipped in task 71.
 
+**Later the same day - the overlay would not let the application exit.** GlassCoder was found
+alive with no window, answering its message pump, and holding a lock on its own build output so
+the next build failed. The cause was the overlay shipped that morning: it was *hidden* between
+cues, and WPF's default `ShutdownMode.OnLastWindowClose` counts windows that are **open** - a
+hidden window is still one. So after any presented launch, closing the shell left this window
+behind, invisible and absent from both the taskbar and Alt-Tab by its own extended styles, with
+nothing on screen to close. Proved rather than guessed: a harness that shows a cue, hides it and
+closes its main window reports `Application.Windows = 1` and never returns, against a clean exit
+with the overlay never built.
+
+It now **closes** the window rather than hiding it, and rebuilds on the next cue - a closed WPF
+window cannot be shown again, so every field goes with it. Cheap, because the highlight comes off
+twice in a launch rather than once per cue. It is also owned by the shell now, for the case
+closing cannot cover: a launch still being presented when the operator closes the window, which
+WPF resolves by closing owned windows with their owner. Three regression tests, two of which fail
+against the old behaviour.
+
+**What this is not.** Whether the process seen hanging was this defect is not provable: the log
+records carry no process id, so an unattributed "Application is shutting down..." three seconds
+into that minute cannot be assigned to it or to anything else. Shutdown itself exited cleanly in
+five controlled attempts, and the overlay was the only window in the application ever hidden
+rather than closed. So the defect is certain and the attribution is not.
+
 **Open**
 
+- **The log cannot tell two instances apart.** §9 asks that a run be reconstructable from the logs
+  alone, and two processes writing one daily file with no discriminator is not - it is what made
+  the paragraph above end in "not provable". A process-id enricher is a line of Serilog
+  configuration and has not been added.
 - The overlay spans the virtual screen as one window, so it takes one monitor's DPI. Correct on a
   scaled single display, approximate across two at different scales. Fine for a demonstration and
   worth knowing before anyone tries it on a projector plus a laptop panel.

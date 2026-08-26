@@ -28,8 +28,18 @@ namespace GlassCoder.Wpf.Services;
 /// value the probe then read back and reported.
 /// </para>
 /// <para>
-/// One window, created on first use and reused. A layered full-screen window costs something to
-/// create, and a demonstration shows ten of these in as many seconds.
+/// One window, created on first use and <strong>closed rather than hidden</strong> when the
+/// highlight comes off. That is not tidiness, it is the application's ability to exit: WPF's
+/// default <c>ShutdownMode.OnLastWindowClose</c> counts windows that are <em>open</em>, and
+/// <c>Window.Hide()</c> leaves one open. Hiding it meant that after any presented launch, closing
+/// the shell left this window behind - invisible, in no taskbar, holding the process up forever
+/// with no window on screen to close. Cheap to pay for: the highlight comes off twice in a launch
+/// - after the driven steps and after the sweep - not once per cue.
+/// </para>
+/// <para>
+/// Owned by the shell as well, for the case closing cannot cover: a launch still in flight when
+/// the operator closes the window. WPF closes an owned window with its owner, so an overlay that
+/// is up at that moment goes with the shell instead of outliving it.
 /// </para>
 /// </summary>
 public sealed class SpotlightOverlay : IActionSpotlight, IDisposable
@@ -84,20 +94,10 @@ public sealed class SpotlightOverlay : IActionSpotlight, IDisposable
             return;
         }
 
-        _dispatcher.InvokeAsync(
-            () =>
-            {
-                // The animations first. A hidden window still runs them, and the ripple in
-                // particular is a composition every frame for a highlight nobody can see.
-                _ring?.BeginAnimation(UIElement.OpacityProperty, null);
-                _caption?.BeginAnimation(UIElement.OpacityProperty, null);
-                _ripple?.BeginAnimation(UIElement.OpacityProperty, null);
-                _window?.Hide();
-            },
-            DispatcherPriority.Render);
+        _dispatcher.InvokeAsync(Teardown, DispatcherPriority.Render);
     }
 
-    /// <summary>Closes the overlay window, if one was ever built.</summary>
+    /// <summary>Closes the overlay window, if one is up, and takes no more cues.</summary>
     public void Dispose()
     {
         if (_disposed)
@@ -106,13 +106,32 @@ public sealed class SpotlightOverlay : IActionSpotlight, IDisposable
         }
 
         _disposed = true;
-        _dispatcher.InvokeAsync(
-            () =>
-            {
-                _window?.Close();
-                _window = null;
-            },
-            DispatcherPriority.Render);
+        _dispatcher.InvokeAsync(Teardown, DispatcherPriority.Render);
+    }
+
+    /// <summary>
+    /// Takes the highlight off the screen by closing the window it is drawn on. Runs on the UI
+    /// thread; the next cue builds a fresh one.
+    /// </summary>
+    private void Teardown()
+    {
+        // The animations first. They hold references into a visual tree that is about to go, and
+        // the ripple is a composition every frame for a highlight nobody can see.
+        _ring?.BeginAnimation(UIElement.OpacityProperty, null);
+        _caption?.BeginAnimation(UIElement.OpacityProperty, null);
+        _ripple?.BeginAnimation(UIElement.OpacityProperty, null);
+
+        _window?.Close();
+
+        // Every field, because a closed WPF window cannot be shown again: leaving the others
+        // behind would have Build() adopt the visuals of a window that no longer exists.
+        _window = null;
+        _canvas = null;
+        _ring = null;
+        _caption = null;
+        _captionText = null;
+        _dot = null;
+        _ripple = null;
     }
 
     /// <summary>Places the ring and the caption for one cue. Runs on the UI thread.</summary>
@@ -286,6 +305,15 @@ public sealed class SpotlightOverlay : IActionSpotlight, IDisposable
         };
 
         _window.SourceInitialized += (sender, _) => StandAside(sender as Window);
+
+        // Owned by the shell when there is one, so a launch interrupted by the operator closing
+        // the window does not leave this behind. Guarded because a host may have no Application
+        // at all - the probe runs under a bare dispatcher in tests - and because setting an owner
+        // that is not itself shown throws.
+        if (Application.Current?.MainWindow is { IsLoaded: true } shell && !ReferenceEquals(shell, _window))
+        {
+            _window.Owner = shell;
+        }
     }
 
     /// <summary>
