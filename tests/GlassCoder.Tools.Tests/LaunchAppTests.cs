@@ -398,6 +398,67 @@ public sealed class LaunchAppTests : IDisposable
         driven.Summary.ShouldNotContain("needs eyes on it");
     }
 
+    /// <summary>
+    /// The refusal names the way out (workplan task 70) - and so does an observation that
+    /// succeeded (workplan task 88).
+    /// <para>
+    /// Six launches across the five runs of 2026-08-26 read the hedge above. It states the gap and
+    /// withholds the remedy, and the capability to close it had shipped 33 steps earlier; the
+    /// window was finally driven only after the operator typed the words "with random numbers".
+    /// The example stays in placeholders on purpose: run 457867c7 was sent <c>Box=0</c>, got
+    /// nothing back, and wrote two x:Name attributes into shipped markup to make the harness's
+    /// example true.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task The_no_input_hedge_names_the_probe_that_would_answer_it()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+
+        ToolObservation<LaunchAppResult> swept = await Tool(runner, new StubWindows(true), new StubProbe("0"))
+            .LaunchAsync("src/App/App.csproj");
+
+        string summary = swept.Summary.ShouldNotBeNull();
+        summary.ShouldContain("nothing was typed into it");
+        summary.ShouldContain("probe:");
+        summary.ShouldContain("<name>=12");
+        summary.ShouldContain("<name>!");
+        summary.ShouldContain("<name>?");
+
+        // Named as an invitation to a second launch, not as an apology for this one.
+        summary.ShouldContain("launch it again");
+    }
+
+    /// <summary>
+    /// Whether a launch drove the window, on the payload rather than only in its prose - the run
+    /// ledger counts it, and a count read out of a sentence is keyed on wording the sentence is
+    /// free to change.
+    /// </summary>
+    [Fact]
+    public async Task The_payload_says_whether_this_launch_drove_the_window()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+
+        ToolObservation<LaunchAppResult> watched = await Tool(runner, new StubWindows(true), new StubProbe("0"))
+            .LaunchAsync("src/App/App.csproj");
+
+        watched.Data.ShouldNotBeNull().DroveInput.ShouldBeFalse();
+
+        FakeProcessRunner second = new();
+        second.EnqueueReady();
+
+        ToolObservation<LaunchAppResult> driven = await Tool(second, new StubWindows(true), new StubProbe("212"))
+            .LaunchAsync("src/App/App.csproj", probe: "Celsius=100; Fahrenheit?");
+
+        driven.Data.ShouldNotBeNull().DroveInput.ShouldBeTrue();
+    }
+
     [Fact]
     public async Task A_host_with_no_probe_still_launches_and_still_says_it_read_nothing()
     {
@@ -599,6 +660,67 @@ public sealed class LaunchAppTests : IDisposable
     }
 
     /// <summary>
+    /// The same two facts as counts, for the run ledger (workplan task 88). The flags above answer
+    /// "did this run ever", which is what the completion panel needs; a report claiming a trial
+    /// table over three at-rest launches needs "how many of them".
+    /// </summary>
+    [Fact]
+    public async Task Every_launch_is_counted_and_so_is_every_one_that_typed()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+        RunContext.Set(new RunContext("run-tally", "task"));
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+        runner.EnqueueReady();
+        RuntimeEvidence evidence = new();
+
+        LaunchAppTool tool = new(
+            runner, _workspace.Guard("src"), evidence, new StubWindows(true), new StubProbe("212"), new ChangeLog());
+
+        await tool.LaunchAsync("src/App/App.csproj");
+        await tool.LaunchAsync("src/App/App.csproj", probe: "Celsius=100");
+
+        LaunchTally tally = evidence.Launches("run-tally");
+        tally.Executed.ShouldBe(2);
+        tally.DroveInput.ShouldBe(1);
+        tally.Reused.ShouldBe(0);
+
+        RunContext.Clear();
+    }
+
+    [Fact]
+    public async Task A_reused_answer_is_a_launch_that_started_nothing_and_typed_nothing()
+    {
+        // The distinction the ledger exists to keep. A remembered answer is handed back because
+        // nothing has changed; inheriting the earlier launch's input flag would put a keystroke in
+        // this run that this run never sent.
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+        RunContext.Set(new RunContext("run-reuse-tally", "task"));
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+        runner.EnqueueReady();
+        RuntimeEvidence evidence = new();
+
+        LaunchAppTool tool = new(
+            runner, _workspace.Guard("src"), evidence, new StubWindows(true), new StubProbe("212"), new ChangeLog());
+
+        await tool.LaunchAsync("src/App/App.csproj", probe: "Celsius=100");
+        ToolObservation<LaunchAppResult> second =
+            await tool.LaunchAsync("src/App/App.csproj", probe: "Celsius=100");
+
+        second.Reused.ShouldBeTrue();
+
+        LaunchTally tally = evidence.Launches("run-reuse-tally");
+        tally.Executed.ShouldBe(2);
+        tally.DroveInput.ShouldBe(1);
+        tally.Reused.ShouldBe(1);
+
+        RunContext.Clear();
+    }
+
+    /// <summary>
     /// A launch nobody is watching is killed the moment the probe stops learning from it, and is
     /// given exactly the clock the caller asked for. Both are what makes a launch cost a second
     /// rather than a timeout, and neither may move because presentation exists.
@@ -643,6 +765,110 @@ public sealed class LaunchAppTests : IDisposable
         // tree is still killed on a timeout, which is the only promise this tool makes about a
         // window that hangs.
         request.Timeout!.Value.ShouldBe(TimeSpan.FromSeconds(7) + PresentationMode.Allowance);
+    }
+
+    /// <summary>
+    /// The ask (workplan task 86): on more than one monitor the audience is watching exactly one
+    /// of them, and nothing in the launch ever said which. The window goes over the shell, which
+    /// is the window the operator already put on the screen they are sharing.
+    /// <para>
+    /// Before the first cue, and that is the half worth asserting. The probe rings a control at
+    /// the coordinates UI Automation reports for it, so a window moved after that would leave the
+    /// highlight where the window used to be.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task A_presented_launch_puts_the_window_over_the_shell_before_it_touches_it()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+
+        List<string> journal = [];
+        StubPlacement placement = new(journal);
+
+        await Tool(
+                runner,
+                new StubWindows(true),
+                new StubProbe("212", journal),
+                new PresentationMode { Enabled = true, Anchor = 4321 },
+                placement)
+            .LaunchAsync("src/App/App.csproj", probe: "Celsius=100; Fahrenheit?");
+
+        journal.ShouldBe(new[] { "placed", "drove", "swept" });
+
+        // The window that was moved is the one that was launched, and it was centred on the
+        // handle the shell published rather than on whatever had the foreground.
+        placement.ProcessId.ShouldBe(runner.ReadyProcessId);
+        placement.Anchor.ShouldBe((IntPtr)4321);
+        placement.Calls.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// The summary says the window was moved, because everything after it was read off a window
+    /// this tool had just relocated - and the sweep carries a clipping oracle whose verdict a
+    /// reader would otherwise attribute entirely to the application.
+    /// </summary>
+    [Fact]
+    public async Task A_window_that_was_moved_says_so_in_the_summary()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady().EnqueueReady();
+
+        ToolObservation<LaunchAppResult> moved = await Tool(
+                runner,
+                new StubWindows(true),
+                new StubProbe("212"),
+                new PresentationMode { Enabled = true, Anchor = 4321 },
+                new StubPlacement())
+            .LaunchAsync("src/App/App.csproj");
+
+        moved.Summary.ShouldContain("moved over GlassCoder");
+
+        // And a window that would not move says nothing, rather than claiming a move that never
+        // happened - the report has to be true of the machine it ran on.
+        ToolObservation<LaunchAppResult> refused = await Tool(
+                runner,
+                new StubWindows(true),
+                new StubProbe("212"),
+                new PresentationMode { Enabled = true, Anchor = 4321 },
+                new StubPlacement(moves: false))
+            .LaunchAsync("src/App/App.csproj");
+
+        refused.Summary.ShouldNotContain("moved over GlassCoder");
+    }
+
+    /// <summary>
+    /// A run does many launches and nobody is watching any of them, so rearranging the operator's
+    /// desktop is a liberty an unpresented launch has no reason to take. The same holds when
+    /// there is no shell to centre on: the anchor is zero, and the window stays where the
+    /// operating system put it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 4321)]
+    [InlineData(true, 0)]
+    public async Task The_window_is_left_alone_with_nobody_watching_or_nowhere_to_put_it(
+        bool presenting, int anchor)
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+
+        StubPlacement placement = new();
+
+        await Tool(
+                runner,
+                new StubWindows(true),
+                new StubProbe("212"),
+                new PresentationMode { Enabled = presenting, Anchor = anchor },
+                placement)
+            .LaunchAsync("src/App/App.csproj");
+
+        placement.Calls.ShouldBe(0);
     }
 
     /// <summary>
@@ -708,16 +934,48 @@ public sealed class LaunchAppTests : IDisposable
         IProcessRunner runner,
         IWindowPresence? windows = null,
         IUiProbe? probe = null,
-        PresentationMode? presentation = null) =>
-        new(runner, _workspace.Guard("src"), new RuntimeEvidence(), windows, probe, changes: null, presentation);
+        PresentationMode? presentation = null,
+        IWindowPlacement? placement = null) =>
+        new(
+            runner,
+            _workspace.Guard("src"),
+            new RuntimeEvidence(),
+            windows,
+            probe,
+            changes: null,
+            presentation,
+            placement);
 
     private sealed class StubWindows(bool answer) : IWindowPresence
     {
         public bool HasVisibleWindow(int processId) => answer;
     }
 
+    /// <summary>
+    /// Remembers that it was asked to move a window, and what it was asked to centre on. Writes to
+    /// the shared journal so that a test can say the move happened <em>before</em> the first cue,
+    /// which is the ordering the whole thing depends on.
+    /// </summary>
+    private sealed class StubPlacement(List<string>? journal = null, bool moves = true) : IWindowPlacement
+    {
+        public int ProcessId { get; private set; }
+
+        public IntPtr Anchor { get; private set; }
+
+        public int Calls { get; private set; }
+
+        public bool Centre(int processId, IntPtr anchorWindow)
+        {
+            ProcessId = processId;
+            Anchor = anchorWindow;
+            Calls++;
+            journal?.Add("placed");
+            return moves;
+        }
+    }
+
     /// <summary>Answers every read with the same text, and remembers what it was asked to do.</summary>
-    private sealed class StubProbe(string? readsBack) : IUiProbe
+    private sealed class StubProbe(string? readsBack, List<string>? journal = null) : IUiProbe
     {
         public List<UiProbeStep> Steps { get; } = [];
 
@@ -730,6 +988,7 @@ public sealed class LaunchAppTests : IDisposable
             int processId, CancellationToken cancellationToken = default)
         {
             SweptProcessId = processId;
+            journal?.Add("swept");
 
             return Task.FromResult<IReadOnlyList<UiProbeReading>>(
                 readsBack is null
@@ -742,6 +1001,7 @@ public sealed class LaunchAppTests : IDisposable
         {
             ProcessId = processId;
             Steps.AddRange(steps);
+            journal?.Add("drove");
 
             // The step is echoed in the notation the real probe uses - "Celsius=100", "Convert!",
             // "Fahrenheit?" - because that string is what the summary shows and what a critic reads.

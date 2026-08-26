@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Interop;
 using GlassCoder.Core.Configuration;
 using GlassCoder.Core.Hosting;
 using GlassCoder.Tools.Guardrails;
+using GlassCoder.Tools.Processes;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using GlassCoder.Wpf.DependencyInjection;
@@ -47,7 +49,18 @@ public partial class App : Application
         _host.Services.GetRequiredService<ILogger<App>>().LogInformation(
             "Workspace root: {RepoRoot}", _host.Services.GetRequiredService<IPathGuard>().RepoRoot);
 
-        _host.Services.GetRequiredService<MainWindow>().Show();
+        MainWindow shell = _host.Services.GetRequiredService<MainWindow>();
+
+        // Where a presented launch puts the application it starts (workplan task 86). The shell's
+        // own handle, taken at the moment the window gets one and never re-read here - the
+        // placement reads its position when it acts, so an operator who moves the shell between
+        // two launches moves where the next one opens. Subscribed before Show, because Show is
+        // what raises it.
+        PresentationMode presentation = _host.Services.GetRequiredService<PresentationMode>();
+        shell.SourceInitialized += (sender, _) =>
+            presentation.Anchor = new WindowInteropHelper((Window)sender!).Handle;
+
+        shell.Show();
 
         base.OnStartup(e!);
     }

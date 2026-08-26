@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using GlassCoder.Core.Diagnostics;
 using GlassCoder.Core.Verification;
 using GlassCoder.TestSupport;
@@ -176,6 +176,60 @@ public sealed class RetrospectiveTests
     }
 
     /// <summary>
+    /// A report that could not be a review is a failed stage (workplan task 88).
+    /// <para>
+    /// Stage 1 of run <c>60f02f2c</c> read the source, both project files, the tests and the whole
+    /// five-run transcript, wrote <em>"Here's the review."</em> as prose the harness never reads,
+    /// and called <c>StructuredOutput</c> with <c>{"report":"Report follows."}</c>. Fifteen
+    /// characters, 94 seconds and $0.8298 - persisted as a green stage under this harness's own
+    /// <c># The code this run produced</c> heading, and handed verbatim to stages 2 and 3 as
+    /// though it were a review. The honest wording those two directives already carry never fired,
+    /// because a stage counted as reviewed on <c>report.Length &gt; 0</c>.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task A_placeholder_in_the_report_field_is_not_a_review()
+    {
+        using TempWorkspace workspace = new();
+        FakeProcessRunner runner = Probed()
+            .Enqueue(0, Stub("Report follows."))
+            .Enqueue(0, Report("Steps 9 to 12 were edit thrash."))
+            .Enqueue(0, Recommendations());
+
+        Retrospective result = await Reviewer(runner, workspace).ReviewAsync(Request());
+
+        result.Stages[0].Reviewed.ShouldBeFalse();
+        result.Stages[0].Failure.ShouldNotBeNull().ShouldContain("placeholder rather than a report");
+        result.Complete.ShouldBeFalse();
+
+        // The fifteen characters are kept. They are the evidence that the stage went wrong, and
+        // throwing them away is what made the original diagnosis a hunt through session files.
+        result.Stages[0].Report.ShouldContain("Report follows.");
+
+        // And the stage after it is told, in the words it already carried, that its first input is
+        // missing - rather than reasoning from a stub as though it were a code review.
+        runner.Requests[2].StandardInput.ShouldNotBeNull().ShouldContain("did not complete");
+    }
+
+    [Fact]
+    public async Task A_review_of_a_few_hundred_characters_across_lines_is_still_a_review()
+    {
+        // The floor is not a quality bar. A short review is a review, and refusing one would trade
+        // this defect for a worse one - a stage that answered being reported as a stage that did
+        // not.
+        using TempWorkspace workspace = new();
+        FakeProcessRunner runner = Probed()
+            .Enqueue(0, Report("The multiply logic is untested."))
+            .Enqueue(0, Report())
+            .Enqueue(0, Recommendations());
+
+        Retrospective result = await Reviewer(runner, workspace).ReviewAsync(Request());
+
+        result.Stages[0].Reviewed.ShouldBeTrue();
+        result.Stages[0].Failure.ShouldBeNull();
+    }
+
+    /// <summary>
     /// Recommending happens once, in the stage that can check (workplan task 75).
     /// <para>
     /// Stage 2 has the transcript and the code review and nothing else - no `WORKPLAN.md`, no
@@ -293,7 +347,7 @@ public sealed class RetrospectiveTests
         FakeProcessRunner runner = Probed()
             .Enqueue(0, Report())
             .Enqueue(0, Report())
-            .Enqueue(0, """{"is_error":false,"result":"GlassCoder needs an oracle for the screen."}""");
+            .Enqueue(0, $$"""{"is_error":false,"result":{{JsonSerializer.Serialize(AsReview("GlassCoder needs an oracle for the screen."))}}}""");
 
         Retrospective result = await Reviewer(runner, workspace).ReviewAsync(Request());
 
@@ -624,12 +678,36 @@ public sealed class RetrospectiveTests
         ToolCallsValid = 4,
     };
 
+    /// <summary>
+    /// A report shaped like a review, carrying whatever the test wants to assert on.
+    /// <para>
+    /// The padding is not decoration. A stage counts as reviewed only when what came back could be
+    /// a review - a few hundred characters, across more than one line - so a helper that sent
+    /// "Nothing of note." would be scripting, in every other test in this file, the placeholder
+    /// that <see cref="A_placeholder_in_the_report_field_is_not_a_review"/> exists to catch.
+    /// </para>
+    /// </summary>
+    private static string AsReview(string report) =>
+        report + "\n\n" +
+        "The change is confined to the files named above and their tests. Naming, error handling " +
+        "and threading match the surrounding code, and the paths through it that nothing " +
+        "exercises are called out below.\n\n" +
+        "The tests call the product rather than asserting over literals, and each case fails if " +
+        "the behaviour under it is removed. Against the goal as stated the work is complete: it " +
+        "does what was asked rather than merely compiling and passing.";
+
+    /// <summary>The same envelope carrying a pointer to a review rather than one, as run 60f02f2c's did.</summary>
+    private static string Stub(string report) =>
+        "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"sess\",\"total_cost_usd\":0" +
+        ",\"result\":\"I've read the source, the tests and the full transcript. Here's the review.\"" +
+        ",\"structured_output\":{\"report\":" + JsonSerializer.Serialize(report) + "}}";
+
     /// <summary>The CLI's envelope carrying a prose report, as stages 1 and 2 answer.</summary>
     private static string Report(string report = "Nothing of note.", decimal cost = 0m) =>
         "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"sess\",\"total_cost_usd\":"
         + cost.ToString(System.Globalization.CultureInfo.InvariantCulture)
         + ",\"result\":\"see structured output\",\"structured_output\":{\"report\":"
-        + JsonSerializer.Serialize(report) + "}}";
+        + JsonSerializer.Serialize(AsReview(report)) + "}}";
 
     /// <summary>The CLI's envelope carrying a report and a tickable list, as stage 3 answers.</summary>
     private static string Recommendations(
@@ -639,7 +717,7 @@ public sealed class RetrospectiveTests
         "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"sess\",\"total_cost_usd\":"
         + cost.ToString(System.Globalization.CultureInfo.InvariantCulture)
         + ",\"result\":\"see structured output\",\"structured_output\":{\"report\":"
-        + JsonSerializer.Serialize(report) + ",\"recommendations\":[" + items + "]}}";
+        + JsonSerializer.Serialize(AsReview(report)) + ",\"recommendations\":[" + items + "]}}";
 
     /// <summary>
     /// The same envelope as the CLI writes it when it stops itself at its spend ceiling: the answer

@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -95,6 +95,13 @@ public sealed class ClaudeCodeRetrospectiveReviewer : IRetrospectiveReviewer
     /// the cost of being one short is a field that silently stops being read.
     /// </summary>
     private const int FrontMatterLines = 24;
+
+    /// <summary>
+    /// Shortest thing that can be a stage's review. Below this a report is a placeholder standing
+    /// in for one, and the stage is failed rather than passed on as evidence - see
+    /// <see cref="IsAReview"/>.
+    /// </summary>
+    private const int MinimumReviewCharacters = 400;
 
     private static readonly JsonSerializerOptions PayloadOptions = new(JsonSerializerDefaults.Web);
 
@@ -423,10 +430,21 @@ public sealed class ClaudeCodeRetrospectiveReviewer : IRetrospectiveReviewer
             Deserialise(answer.StructuredOutput) ?? Deserialise(ClaudeCliSession.ExtractJson(answer.Result));
         string report = payload?.Report ?? answer.Result?.Trim() ?? string.Empty;
 
+        // A report is a review or it is not, and length alone cannot tell the difference - but a
+        // placeholder can be told from a review, and that is the failure this exists for. Stage 1
+        // of run 60f02f2c read the source, the tests and the whole transcript, wrote its review as
+        // prose the harness never reads, and called `StructuredOutput` with
+        // `{"report":"Report follows."}`. Fifteen characters, 94 seconds and $0.8298, persisted as
+        // a green stage under this harness's own heading and handed verbatim to stages 2 and 3 -
+        // which were told they had a code review and reasoned from a stub. The honest-failure
+        // wording those two directives already carry never fired, because `Reviewed` asked only
+        // whether anything came back.
+        bool substantial = IsAReview(report);
+
         return new RetrospectiveStage
         {
             Kind = kind,
-            Reviewed = report.Length > 0,
+            Reviewed = substantial,
             Report = report.Length > 0 ? report : "The reviewer returned nothing.",
             Model = _options.Model,
             SessionId = answer.SessionId,
@@ -435,11 +453,35 @@ public sealed class ClaudeCodeRetrospectiveReviewer : IRetrospectiveReviewer
 
             // A stage that hit its spend ceiling after answering keeps its report and carries the
             // caveat, which is the whole of workplan task 68: the surface renders `Failure` beside
-            // the report rather than instead of it.
-            Failure = report.Length > 0 ? answer.Caveat : "The reviewer returned nothing.",
+            // the report rather than instead of it. A stub keeps its text on the same terms - the
+            // fifteen characters are the evidence that the stage went wrong, and throwing them
+            // away is what made the original diagnosis a hunt through session files.
+            Failure = report.Length == 0
+                ? "The reviewer returned nothing."
+                : substantial
+                    ? answer.Caveat
+                    : "The reviewer returned a placeholder rather than a report.",
             Recommendations = payload?.Recommendations ?? [],
         };
     }
+
+    /// <summary>
+    /// Whether what came back is a review rather than a pointer to one.
+    /// <para>
+    /// Two tests, both about shape rather than content, because content is what the stage was
+    /// asked for and cannot be checked here. A review of a run's code, process or harness does not
+    /// fit in a few hundred characters, and it does not arrive as a single line: every directive
+    /// asks for Markdown with cited locations. <c>Report follows.</c>, <c>See above.</c> and
+    /// <c>(the review is in my reply)</c> all fail both.
+    /// </para>
+    /// <para>
+    /// Deliberately generous. The floor is not a quality bar - a short review is still a review,
+    /// and this must never refuse one - it is the smallest thing that separates a report from a
+    /// placeholder standing in for one.
+    /// </para>
+    /// </summary>
+    private static bool IsAReview(string report) =>
+        report.Length >= MinimumReviewCharacters && report.Contains('\n', StringComparison.Ordinal);
 
     /// <summary>
     /// Pulls the harness stage's proposals out and ranks them. A stage that answered in prose

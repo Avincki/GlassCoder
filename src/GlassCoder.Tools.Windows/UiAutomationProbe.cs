@@ -780,6 +780,12 @@ public static class WindowsToolsServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.TryAddSingleton<IUiProbe, UiAutomationProbe>();
+
+        // And the ability to put the window it is about to drive where somebody can see it
+        // (workplan task 86). Registered beside the probe rather than in Tools because moving
+        // another process's window is a window-manager call, and Tools targets a framework that
+        // has no window manager to call.
+        services.TryAddSingleton<IWindowPlacement, WindowPlacement>();
         return services;
     }
 }

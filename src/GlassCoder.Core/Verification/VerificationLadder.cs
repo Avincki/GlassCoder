@@ -92,6 +92,14 @@ public sealed record RungResult(
     /// </para>
     /// </summary>
     public string? TestTarget { get; init; }
+
+    /// <summary>
+    /// True when this rung's answer was the previous execution's, repeated, rather than work done
+    /// again. Only the test rungs can say it today, and only the run ledger reads it: a climb that
+    /// re-confirmed a green suite is not a second execution of it, and the ledger is what stops a
+    /// run reporting it as one.
+    /// </summary>
+    public bool Reused { get; init; }
 }
 
 /// <summary>The outcome of climbing the ladder.</summary>
@@ -463,6 +471,9 @@ public sealed class VerificationLadder : IVerificationLadder
                 // not a failure - but it must not log or read as a passing suite either.
                 return new RungResult(rung, tests.Ok, summary, Elapsed(start))
                 {
+                    // Whether a process was actually spent on this. The observation says so; the
+                    // rung report is where the run ledger can see it.
+                    Reused = observation.Reused,
                     Unverified = tests.Ok && tests.Total == 0,
                     Noticed = tests.Ok && tests.Total > 0 && !string.IsNullOrWhiteSpace(tests.Notices),
 

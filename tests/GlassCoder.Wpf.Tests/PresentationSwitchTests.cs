@@ -88,6 +88,31 @@ public sealed class PresentationSwitchTests
     }
 
     /// <summary>
+    /// The launch is also the half that puts the window where the audience is looking (workplan
+    /// task 86), and on the desktop - where there is a screen and a shell to centre on - it must
+    /// not be null. The dependency is optional so a console host still resolves the tool; this is
+    /// the assertion that the optional half is actually supplied where it exists.
+    /// </summary>
+    [Fact]
+    public void The_launch_is_given_somewhere_to_put_the_window_it_starts()
+    {
+        (bool HasPlacement, bool SameSwitch) wired = Resolve(store: new FakeUiStateStore(), select: (provider, _) =>
+        {
+            LaunchAppTool tool = provider.GetRequiredService<LaunchAppTool>();
+
+            return (
+                Field(tool, "_placement") is not null,
+                ReferenceEquals(Field(tool, "_presentation"), provider.GetRequiredService<PresentationMode>()));
+        });
+
+        wired.HasPlacement.ShouldBeTrue();
+
+        // And on the same instance the shell publishes its handle to, or the launch would look for
+        // an anchor on a switch nobody wrote to and leave every window where it found it.
+        wired.SameSwitch.ShouldBeTrue();
+    }
+
+    /// <summary>
     /// A demonstration is a session rather than one run, and re-ticking a box after every restart
     /// is how a presenter ends up giving the talk with it off. The switch itself is turned on at
     /// startup too, not merely the box - showing a ticked box over an unpaced launch would be

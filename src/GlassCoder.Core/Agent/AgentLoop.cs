@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -192,6 +192,10 @@ public sealed class AgentLoop : IAgentLoop
         // Everything about not-making-progress - repeated failures, stalled read loops, and
         // stopping over a red tree - lives in the sentry, so the loop body stays the cycle.
         RunProgressSentry sentry = new();
+
+        // And everything the run actually executed, so the report it ends on can be read beside a
+        // count of the work behind it (workplan task 88).
+        RunLedger ledger = new();
 
         while (true)
         {
@@ -431,6 +435,17 @@ public sealed class AgentLoop : IAgentLoop
             // whole steps of verbatim repeats, and completions over a red tree.
             sentry.ObserveStep(invocations, newlyApplied.Count > 0);
 
+            // What the run actually executed, for the sentence the operator reads at the end of it
+            // (workplan task 88). Counted here rather than derived afterwards, because a reused
+            // answer is only distinguishable from a fresh one at the moment the tool returns it.
+            foreach (ToolInvocation invocation in invocations)
+            {
+                if (RunLedger.IsTestExecution(invocation.ToolName, invocation.Arguments))
+                {
+                    ledger.ObserveTestCall(invocation.ServedFromCache);
+                }
+            }
+
             // What was wanted and refused, and whether it was ever achieved. Every observation,
             // not just the failures: a success is what closes an entry, and step 19 of run
             // dd11ef7c - refused, then repaired on the next call - must leave no trace at all.
@@ -472,6 +487,14 @@ public sealed class AgentLoop : IAgentLoop
                     verification.Record.FailedRung,
                     verification.Record.Noticed,
                     verification.Tests);
+
+                // The other door tests arrive through, and the ordinary one: the prompt tells the
+                // model not to call run_tests itself.
+                if (verification.Record.RanTests)
+                {
+                    ledger.ObserveClimb(verification.Record.TestsReused);
+                }
+
                 lastVerification = verification.Record;
             }
 
@@ -538,9 +561,29 @@ public sealed class AgentLoop : IAgentLoop
             }
         }
 
+        // The run's own account of what it executed, closed off now that nothing more will happen
+        // in it. The launches come from the organ that served them - including the ones it served
+        // from its own memory - and the edits from the change log, which is the only place that
+        // knows which writes survived.
+        if (_runtime is not null)
+        {
+            LaunchTally launches = _runtime.Launches(request.RunId);
+            ledger.RecordLaunches(launches.Executed, launches.DroveInput, launches.Reused);
+        }
+
+        if (_changes is not null)
+        {
+            ledger.RecordEditsApplied(_changes.All().Count(c =>
+                string.Equals(c.RunId, request.RunId, StringComparison.Ordinal) &&
+                c.Status == ChangeStatus.Applied));
+        }
+
+        string? runLedger = ledger.Describe();
+
         AgentRunResult result = new()
         {
             RunId = request.RunId,
+            Ledger = runLedger,
             TaskId = request.TaskId,
             Goal = request.Goal,
             CriticRole = request.CriticRole,
@@ -577,6 +620,7 @@ public sealed class AgentLoop : IAgentLoop
             StopReason = stopReason.ToString(),
             Steps = budget.Steps,
             FinalText = finalText,
+            Ledger = runLedger,
             InputTokens = budget.InputTokens,
             OutputTokens = budget.OutputTokens,
             TotalTokens = budget.TotalTokens,
@@ -792,6 +836,13 @@ public sealed class AgentLoop : IAgentLoop
                 Critique = report.Critique is { } rungCritique ? Record(rungCritique) : null,
                 Unverified = report.Unverified,
                 Noticed = report.Noticed,
+
+                // What this climb spent on tests, for the run ledger. `TestRun` is already the
+                // ladder's own account of "the rung that actually ran a suite" - skipped and
+                // verified-nothing rungs are not it - so the ledger and the sentry count the same
+                // event.
+                RanTests = report.TestRun is not null,
+                TestsReused = report.TestRun?.Reused ?? false,
             },
             message,
 
@@ -1386,6 +1437,7 @@ public sealed class AgentLoop : IAgentLoop
             invocation.Hint)
         {
             OutcomeOk = invocation.OutcomeOk,
+            ServedFromCache = invocation.ServedFromCache,
         };
 
     private static string? Serialise(object? result)

@@ -27,6 +27,18 @@ public sealed record LaunchAppResult(
     /// <summary>Whether a window actually appeared, which is the strongest evidence here.</summary>
     [Description("True when the application drew a window - stronger evidence than merely staying up.")]
     public bool ShowedWindow { get; init; }
+
+    /// <summary>
+    /// Whether this launch put a value into a control or pressed one, as distinct from watching a
+    /// window that nobody touched.
+    /// <para>
+    /// On the payload rather than only in the summary's prose because the run ledger counts it,
+    /// and a count read out of a sentence is a count keyed on wording the sentence is free to
+    /// change. The same predicate the hedge uses, so the two cannot disagree.
+    /// </para>
+    /// </summary>
+    [Description("True when this launch typed into a control or pressed one, rather than only watching the window.")]
+    public bool DroveInput { get; init; }
 }
 
 /// <summary>
@@ -67,6 +79,7 @@ public sealed class LaunchAppTool : IToolSet
     private readonly IUiProbe? _probe;
     private readonly IChangeLog? _changes;
     private readonly PresentationMode? _presentation;
+    private readonly IWindowPlacement? _placement;
     private readonly ILogger<LaunchAppTool> _logger;
 
     /// <summary>Creates the tool.</summary>
@@ -78,6 +91,7 @@ public sealed class LaunchAppTool : IToolSet
         IUiProbe? probe = null,
         IChangeLog? changes = null,
         PresentationMode? presentation = null,
+        IWindowPlacement? placement = null,
         ILogger<LaunchAppTool>? logger = null)
     {
         _processes = processes;
@@ -87,6 +101,7 @@ public sealed class LaunchAppTool : IToolSet
         _probe = probe;
         _changes = changes;
         _presentation = presentation;
+        _placement = placement;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<LaunchAppTool>.Instance;
     }
 
@@ -216,6 +231,14 @@ public sealed class LaunchAppTool : IToolSet
         bool asked = script.Steps.Count > 0;
         bool canProbe = _probe is not null && watched;
 
+        // Where the audience is looking (workplan task 86). Only while presenting, only when the
+        // shell said where it is, and only when there is a window to move - a launch nobody is
+        // watching has no business rearranging the operator's desktop, and one with no anchor has
+        // nowhere to put it. Recorded, because a summary that claimed the window had been moved
+        // when it had not would misattribute everything the probe went on to read.
+        bool placing = presenting && _placement is not null && watched && _presentation!.Anchor != IntPtr.Zero;
+        bool moved = false;
+
         request = request with
         {
             // A presented launch is paced for eyes, so it needs room the model's timeout was never
@@ -237,9 +260,39 @@ public sealed class LaunchAppTool : IToolSet
             // two arguments - so the harness reported that a window drew while that window showed 0
             // beside 0. A capability the model has to elect is advice; this is the same capability
             // as a mechanism, and reading costs nothing and changes nothing.
-            OnReady = canProbe
+            OnReady = canProbe || placing
                 ? async (processId, token) =>
                 {
+                    // Before anything is driven or read. The probe's first cue asks the overlay to
+                    // ring a control at the coordinates UI Automation reports, so a window moved
+                    // after that would leave the ring where the window used to be - and the sweep's
+                    // clipping oracle would be measuring a layout that is no longer on screen.
+                    if (placing)
+                    {
+                        moved = Place(processId);
+
+                        if (moved)
+                        {
+                            // A beat to let the application finish laying out where it now is.
+                            // Crossing between two monitors at different scales sends it a DPI
+                            // change and a fresh layout pass, so the rectangles read before this
+                            // pause are the ones it had on the screen it came from.
+                            try
+                            {
+                                await Task.Delay(PresentationMode.Beat, token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                return;
+                            }
+                        }
+                    }
+
+                    if (!canProbe)
+                    {
+                        return;
+                    }
+
                     try
                     {
                         if (asked)
@@ -318,11 +371,24 @@ public sealed class LaunchAppTool : IToolSet
         // (workplan task 85); the same sentence has been available to any probe that typed
         // without reading since the probe shipped.
         bool droveIt = asked && (readings.Any(r => r.Saw is not null) || InputSent(script, readings));
+        payload = payload with { DroveInput = droveIt };
+
         string hedge = (droveIt, swept.Count > 0) switch
         {
             (true, true) => ", and this is the whole window after that input.",
             (true, false) => ".",
-            (false, true) => "; nothing was typed into it, so this is what it shows at rest.",
+            // The way out is named, not merely implied (workplan task 70, applied to an
+            // observation that succeeded). Six launches across runs 1-5 of 2026-08-26 read this
+            // sentence; it states the gap and withholds the remedy, and the window was finally
+            // driven only after the operator typed the words "with random numbers" - 33 steps
+            // after `launch_app` shipped the capability to do it. The syntax is the probe
+            // parameter's own, and the placeholders stay `<name>` for the reason that
+            // description gives: run 457867c7 was sent `Box=0`, got nothing, and wrote two
+            // x:Name attributes into shipped markup to make the harness's example true.
+            (false, true) => "; nothing was typed into it, so this is what it shows at rest. " +
+                             "To see what it does rather than what it shows, launch it again with " +
+                             "probe:\"<name>=12; <name>!; <name>?\" - '=' types a value in, '!' presses, " +
+                             "'?' reads a value back - using the names listed above.",
             _ => "; whether the window is *right* still needs eyes on it.",
         };
 
@@ -355,6 +421,16 @@ public sealed class LaunchAppTool : IToolSet
         };
 
         summary += ProbeReport(asked, script, readings, swept, showedWindow, watched);
+
+        // Said out loud, because everything after it was read off a window this tool had just
+        // moved. The rest of the summary is careful about separating what the harness did from
+        // what it observed, and a clipping oracle's verdict taken after a relocation should be
+        // attributable to it - the more so as the size is the one thing that did not change.
+        if (moved)
+        {
+            summary += " The window was moved over GlassCoder for the demonstration; " +
+                "its size was not changed.";
+        }
 
         bool inputSent = InputSent(script, readings);
 
@@ -398,6 +474,28 @@ public sealed class LaunchAppTool : IToolSet
     private static bool InputSent(UiProbeScript script, IReadOnlyList<UiProbeReading> readings) =>
         script.Steps.Any(s => s.Action is UiProbeAction.Set or UiProbeAction.Invoke) &&
         readings.Any(r => r.Ok && r.Saw is null);
+
+    /// <summary>
+    /// Moves the launched window over the shell, and answers whether it went (workplan task 86).
+    /// <para>
+    /// Swallowing, like everything else presentation does. The placement reaches into another
+    /// process's window, and a machine where that does not take is a demonstration the operator
+    /// arranges by hand rather than a launch that failed - nothing in the evidence depends on it,
+    /// which is exactly why the return value is only ever used to decide what the summary claims.
+    /// </para>
+    /// </summary>
+    private bool Place(int processId)
+    {
+        try
+        {
+            return _placement!.Centre(processId, _presentation!.Anchor);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "The launched window could not be placed over the shell");
+            return false;
+        }
+    }
 
     private int AppliedChanges() =>
         _changes is null
@@ -541,6 +639,9 @@ public sealed class RuntimeEvidence
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Touched> _touched =
         new(StringComparer.Ordinal);
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LaunchTally> _tally =
+        new(StringComparer.Ordinal);
+
     /// <summary>Records what the last launch in this run showed.</summary>
     /// <param name="summary">What the tool told the model.</param>
     /// <param name="started">Whether the application ran.</param>
@@ -571,6 +672,18 @@ public sealed class RuntimeEvidence
             RunContext.Current.RunId,
             new Touched(showedWindow, inputSent),
             (_, seen) => new Touched(seen.Window || showedWindow, seen.Input || inputSent));
+
+        // And the same two facts as counts, for the run ledger. The flags above answer "did this
+        // run ever", which is what the completion panel needs; the ledger answers "how many of
+        // them", which is what a report claiming three trials over one execution needs.
+        _tally.AddOrUpdate(
+            RunContext.Current.RunId,
+            new LaunchTally(1, inputSent ? 1 : 0, 0),
+            (_, seen) => seen with
+            {
+                Executed = seen.Executed + 1,
+                DroveInput = seen.DroveInput + (inputSent ? 1 : 0),
+            });
 
         string line = $"Runtime: {(started ? "ok" : "FAILED")} - {summary}";
         List<string> seen = _seen.GetOrAdd(RunContext.Current.RunId, _ => []);
@@ -611,6 +724,14 @@ public sealed class RuntimeEvidence
         if (_launches.TryGetValue(RunContext.Current.RunId, out Launch? previous) &&
             string.Equals(previous.Key, key, StringComparison.Ordinal))
         {
+            // A reused answer is a launch the run asked for and not an application that started,
+            // and the ledger says both. What it deliberately does not do is inherit the remembered
+            // launch's input flag: this call typed nothing into anything.
+            _tally.AddOrUpdate(
+                RunContext.Current.RunId,
+                new LaunchTally(1, 0, 1),
+                (_, seen) => seen with { Executed = seen.Executed + 1, Reused = seen.Reused + 1 });
+
             payload = previous.Payload;
             summary = previous.Summary;
             return true;
@@ -668,8 +789,28 @@ public sealed class RuntimeEvidence
     public bool WindowWentUntouched =>
         _touched.TryGetValue(RunContext.Current.RunId, out Touched seen) && seen is { Window: true, Input: false };
 
+    /// <summary>
+    /// What this run's launches came to, as counts: how many were asked for, how many typed into a
+    /// control or pressed one, and how many were a remembered answer rather than a new start.
+    /// <para>
+    /// Here rather than derived from the transcript because this is the organ that sees every
+    /// launch - it serves the reused ones itself - and because the transcript's copy of a launch
+    /// payload is redacted and capped, so a count read back out of it would be a count of what
+    /// survived the log.
+    /// </para>
+    /// </summary>
+    /// <param name="runId">The run to report on.</param>
+    public LaunchTally Launches(string runId) =>
+        _tally.TryGetValue(runId, out LaunchTally tally) ? tally : default;
+
     private sealed record Launch(string Key, string Summary, LaunchAppResult Payload);
 
     /// <summary>What this run's launches did to the window, as opposed to what they saw in it.</summary>
     private readonly record struct Touched(bool Window, bool Input);
 }
+
+/// <summary>One run's launches, counted (workplan task 88).</summary>
+/// <param name="Executed">Launches the run asked for, reused answers included.</param>
+/// <param name="DroveInput">How many typed a value into a control or pressed one.</param>
+/// <param name="Reused">How many were the previous launch's answer repeated rather than a new start.</param>
+public readonly record struct LaunchTally(int Executed, int DroveInput, int Reused);

@@ -225,11 +225,46 @@ public sealed class RetrospectiveSessionTests
         Outcome = "continued",
     };
 
+    /// <summary>
+    /// What each run executed, at the top of the run rather than reconstructed from its steps
+    /// (workplan task 88).
+    /// <para>
+    /// Both reviewers of run 60f02f2c found their way to a contradiction between what a run
+    /// reported and what it had actually done - one by re-deriving the defects from the workspace,
+    /// the other by counting the launches step by step. This is the same fact, counted by the
+    /// harness that held it all along, on the line above the goal.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void A_run_says_what_it_executed_beside_what_it_was()
+    {
+        string digest = RetrospectiveTranscript.Render(
+            [Step("run-1", 0, "ran the tests")],
+            Request("run-1"),
+            runs: [Run("run-1", ledger: "1 test execution (1 served from cache, 0 new)")]);
+
+        digest.ShouldContain("- What it executed: 1 test execution (1 served from cache, 0 new)");
+    }
+
+    [Fact]
+    public void A_run_recorded_before_the_ledger_was_says_nothing_rather_than_zero()
+    {
+        // An absence read as an absence. Every run written before this shipped has no ledger, and
+        // printing "0 test executions" over one would be inventing a fact about it.
+        string digest = RetrospectiveTranscript.Render(
+            [Step("run-1", 0, "read a file")],
+            Request("run-1"),
+            runs: [Run("run-1")]);
+
+        digest.ShouldNotContain("What it executed");
+    }
+
     private static RunRecord Run(
         string runId,
         string? goal = null,
         string stopReason = "Completed",
-        int steps = 4) =>
+        int steps = 4,
+        string? ledger = null) =>
         new()
         {
             RunId = runId,
@@ -247,5 +282,6 @@ public sealed class RetrospectiveSessionTests
             ElapsedMs = 1000,
             ToolCallsTotal = 4,
             ToolCallsValid = 4,
+            Ledger = ledger,
         };
 }

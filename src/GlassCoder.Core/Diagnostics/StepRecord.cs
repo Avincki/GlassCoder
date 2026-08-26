@@ -1,4 +1,4 @@
-using GlassCoder.Tools.Planning;
+﻿using GlassCoder.Tools.Planning;
 
 namespace GlassCoder.Core.Diagnostics;
 
@@ -83,6 +83,18 @@ public sealed record ToolCallRecord(
     /// </para>
     /// </summary>
     public bool OutcomeOk { get; init; } = true;
+
+    /// <summary>
+    /// Whether this answer came from a cache rather than from doing the work again.
+    /// <para>
+    /// Carried onto the record because the run ledger counts it, and a reused answer is shaped
+    /// exactly like a fresh one: run 60f02f2c's step 2 was handed "All 34 tests passed (unchanged
+    /// since the last run, so this result was reused)", counted it as the second of three trials,
+    /// and reported three. The flag was in the harness at that moment and reached exactly one
+    /// reader, the progress sentry's streak counter.
+    /// </para>
+    /// </summary>
+    public bool ServedFromCache { get; init; }
 }
 
 /// <summary>
@@ -158,6 +170,21 @@ public sealed record StepVerificationRecord(
 
     /// <inheritdoc cref="Unverified" />
     public bool Noticed { get; init; }
+
+    /// <summary>
+    /// Whether this climb actually ran a suite, and whether that suite's result was the previous
+    /// execution's repeated rather than a fresh one.
+    /// <para>
+    /// Here because the ladder is the door most test runs arrive through - the prompt tells the
+    /// model not to call <c>run_tests</c> itself - so a ledger that counted only tool calls would
+    /// report zero executions for a run whose tests ran eleven times. Counted from both doors, on
+    /// the precedent of <c>RunProgressSentry</c>'s test-outcome rule.
+    /// </para>
+    /// </summary>
+    public bool RanTests { get; init; }
+
+    /// <inheritdoc cref="RanTests" />
+    public bool TestsReused { get; init; }
 }
 
 /// <summary>

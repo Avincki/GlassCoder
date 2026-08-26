@@ -102,7 +102,8 @@ public sealed class AgentLoopTests
 
         await harness.RunAsync();
 
-        harness.Client.Requests[0].Options!.Tools!.Select(t => t.Name).ToList().ShouldBe(["echo", "fails"]);
+        harness.Client.Requests[0].Options!.Tools!.Select(t => t.Name).ToList()
+            .ShouldBe(["echo", "fails", "run_tests"]);
     }
 
     [Fact]
@@ -425,6 +426,46 @@ public sealed class AgentLoopTests
         }
     }
 
+    /// <summary>
+    /// What the run executed, counted, on the result the operator's status bar reads and on the
+    /// run record the retrospective reads (workplan task 88).
+    /// <para>
+    /// Run 60f02f2c reported "3 trials" over one execution, one cache hit and a build. The flag
+    /// that would have contradicted it was in the harness at that moment and had exactly one
+    /// reader - the progress sentry's streak counter - so the operator spent a whole run finding
+    /// out. The ledger is a statement of record and never a gate: it does not refuse the claim, it
+    /// stands beside it.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task The_run_says_how_much_of_what_it_reported_it_actually_ran()
+    {
+        Harness harness = new(
+            FakeChatClient.ToolCall("run_tests", new Dictionary<string, object?> { ["path"] = "." }),
+            FakeChatClient.ToolCall("run_tests", new Dictionary<string, object?> { ["path"] = "." }),
+            FakeChatClient.Text("Ran three trials; all green."));
+
+        AgentRunResult result = await harness.RunAsync();
+
+        result.Ledger.ShouldBe("2 test executions (1 served from cache, 1 new)");
+
+        // And on the record, because that is what the retrospective's digest reads: the
+        // transcript's copy of an observation is redacted and capped, so a count derived from it
+        // afterwards would be a count of what survived the log.
+        harness.StepLogger.Run.ShouldNotBeNull()
+            .Ledger.ShouldBe("2 test executions (1 served from cache, 1 new)");
+    }
+
+    [Fact]
+    public async Task A_run_that_executed_none_of_it_declares_nothing()
+    {
+        Harness harness = new(FakeChatClient.Text("Nothing needed doing."));
+
+        AgentRunResult result = await harness.RunAsync();
+
+        result.Ledger.ShouldBeNull();
+    }
+
     /// <summary>Wires a loop over a scripted client, a real registry and a recording step logger.</summary>
     private sealed class Harness
     {
@@ -480,6 +521,23 @@ public sealed class AgentLoopTests
         [Description("Always reports a handled failure, for tests.")]
         public ToolObservation<EchoData> Fails() =>
             Observation.Fail<EchoData>("fails", ToolErrorCodes.NotFound, "nothing here");
+
+        private int _testRuns;
+
+        /// <summary>
+        /// A suite whose second answer is its first one, repeated - the shape run 60f02f2c's step 2
+        /// was handed and reported as a second trial.
+        /// </summary>
+        [GlassCoderTool("run_tests", Order = 3)]
+        [Description("Runs the tests, for tests.")]
+        public ToolObservation<EchoData> RunTests([Description("Where.")] string path = ".") =>
+            ++_testRuns == 1
+                ? Observation.Ok("run_tests", new EchoData(path), "All 3 tests passed.")
+                : Observation.Ok(
+                    "run_tests",
+                    new EchoData(path),
+                    "All 3 tests passed (unchanged since the last run, so this result was reused).",
+                    reused: true);
     }
 
     public sealed record EchoData([property: Description("The echoed text.")] string Value);

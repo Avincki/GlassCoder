@@ -22,9 +22,10 @@
 /// probe down and asks for a highlight to be drawn over the window. The typing is UI Automation
 /// setting a value one character longer each time, and the press is UI Automation's own Invoke;
 /// no mouse is moved and no keystroke is synthesised, so nothing here can land in a window it was
-/// not aimed at. What it <em>does</em> do is bring the launched window forward, once, at the start
-/// of a probe - there is no demonstrating a window that is behind the shell that launched it - so
-/// a presented launch takes the foreground away from whatever had it.
+/// not aimed at. What it <em>does</em> do is move the launched window onto the shell's screen and
+/// bring it forward, once, at the start of a probe - there is no demonstrating a window that is
+/// behind the shell that launched it, or on a monitor nobody is sharing - so a presented launch
+/// rearranges one window and takes the foreground away from whatever had it.
 /// </para>
 /// </summary>
 public sealed class PresentationMode
@@ -61,6 +62,7 @@ public sealed class PresentationMode
     public static readonly TimeSpan Allowance = TimeSpan.FromSeconds(45);
 
     private volatile bool _enabled;
+    private IntPtr _anchor;
 
     /// <summary>
     /// Whether launches are being presented. Written by the shell, read by the launch and the
@@ -70,5 +72,23 @@ public sealed class PresentationMode
     {
         get => _enabled;
         set => _enabled = value;
+    }
+
+    /// <summary>
+    /// The shell's own window, which is where a presented launch puts the application it starts
+    /// (workplan task 86). Zero - the default - means there is nowhere to centre on, and the
+    /// launch leaves the window where the operating system put it.
+    /// <para>
+    /// A handle rather than a rectangle, so that nothing here can go stale: the operator may move
+    /// the shell between two launches, and the placement reads the position at the moment it acts.
+    /// Written once by the shell and read from the launch's own thread; <c>volatile</c> cannot be
+    /// applied to <see cref="IntPtr"/>, so the same guarantee is spelled out with
+    /// <see cref="Volatile"/> instead of assumed.
+    /// </para>
+    /// </summary>
+    public IntPtr Anchor
+    {
+        get => Volatile.Read(ref _anchor);
+        set => Volatile.Write(ref _anchor, value);
     }
 }

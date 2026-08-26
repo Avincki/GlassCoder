@@ -803,6 +803,16 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
                 $"{result.StopReason} after {result.Steps} steps · {result.TotalTokens} tokens · " +
                 $"tool-call validity {result.ToolCallValidityRate:P0}");
 
+            // And what it actually executed, on its own line (workplan task 88). The run's own
+            // report is the model's account of the work; this is the harness's, and the two being
+            // read together is the whole point - run 60f02f2c reported three trials over one test
+            // execution and a cache hit, and reported an application "stable" over three launches
+            // that typed nothing into it.
+            if (result.Ledger is { Length: > 0 } ledger)
+            {
+                headline = $"{headline}{Environment.NewLine}{ledger}";
+            }
+
             // A stop reason on its own is a category, not an explanation: "ModelError" and
             // "Stalled" both leave the reader to go and find the log. When the run knows why it
             // stopped, the status bar says why - it wraps, so there is room for the sentence.

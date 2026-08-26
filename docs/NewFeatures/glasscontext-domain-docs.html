@@ -1,0 +1,1154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Proposal: GlassContext prepares a version-pinned API corpus (ROS 2, hsbcad, similar SDKs) for a local GlassCoder worker; GlassCoder retrieves on demand. Prepare, do not serve.">
+<title>GlassCoder — Proposal: GlassContext as the domain-docs preprocessor</title>
+
+<style>
+  :root {
+    --ground: #F4F6F7;
+    --surface: #FFFFFF;
+    --sunk: #EAEEF0;
+    --ink: #131A1F;
+    --muted: #5B6B75;
+    --faint: #8A99A3;
+    --rule: #D5DDE1;
+    --rule-strong: #B9C5CB;
+    --signal: #1A6E9E;
+    --signal-soft: #E4EFF6;
+    --pass: #2E7D4F;
+    --warn: #9A6B00;
+    --fail: #B23A2B;
+    --pass-soft: #E6F1EA;
+    --warn-soft: #F7EEDA;
+    --fail-soft: #F8E9E6;
+
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --sans: ui-sans-serif, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, system-ui, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", "Consolas", "Liberation Mono", monospace;
+
+    --measure: 68ch;
+    --rail: 15rem;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: #0F1418;
+      --surface: #161C21;
+      --sunk: #1B2329;
+      --ink: #E8EDF0;
+      --muted: #93A3AD;
+      --faint: #6B7A84;
+      --rule: #26313A;
+      --rule-strong: #3A4852;
+      --signal: #63B3DC;
+      --signal-soft: #14262F;
+      --pass: #4FB37A;
+      --warn: #D9A227;
+      --fail: #E4715F;
+      --pass-soft: #14251C;
+      --warn-soft: #26200F;
+      --fail-soft: #2A1815;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --ground: #0F1418;
+    --surface: #161C21;
+    --sunk: #1B2329;
+    --ink: #E8EDF0;
+    --muted: #93A3AD;
+    --faint: #6B7A84;
+    --rule: #26313A;
+    --rule-strong: #3A4852;
+    --signal: #63B3DC;
+    --signal-soft: #14262F;
+    --pass: #4FB37A;
+    --warn: #D9A227;
+    --fail: #E4715F;
+    --pass-soft: #14251C;
+    --warn-soft: #26200F;
+    --fail-soft: #2A1815;
+  }
+
+  :root[data-theme="light"] {
+    --ground: #F4F6F7;
+    --surface: #FFFFFF;
+    --sunk: #EAEEF0;
+    --ink: #131A1F;
+    --muted: #5B6B75;
+    --faint: #8A99A3;
+    --rule: #D5DDE1;
+    --rule-strong: #B9C5CB;
+    --signal: #1A6E9E;
+    --signal-soft: #E4EFF6;
+    --pass: #2E7D4F;
+    --warn: #9A6B00;
+    --fail: #B23A2B;
+    --pass-soft: #E6F1EA;
+    --warn-soft: #F7EEDA;
+    --fail-soft: #F8E9E6;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .masthead { border-bottom: 1px solid var(--rule); background: var(--surface); }
+
+  .masthead-inner {
+    max-width: 78rem;
+    margin: 0 auto;
+    padding: 2.75rem 2rem 1.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--signal);
+  }
+
+  h1 {
+    font-family: var(--serif);
+    font-weight: 600;
+    font-size: clamp(2.1rem, 4.4vw, 3.1rem);
+    line-height: 1.08;
+    letter-spacing: -0.015em;
+    margin: 0;
+    text-wrap: balance;
+  }
+
+  .standfirst {
+    max-width: 56ch;
+    margin: 0;
+    font-size: 1.09rem;
+    color: var(--muted);
+    text-wrap: pretty;
+  }
+
+  .specstrip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 2.25rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--rule);
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+
+  .specstrip b {
+    color: var(--faint);
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    font-size: 0.68rem;
+    display: block;
+  }
+
+  .backlinks { display: flex; gap: 1.5rem; flex-wrap: wrap; }
+  .backlinks a { font-family: var(--mono); font-size: 0.78rem; color: var(--muted); text-decoration: none; }
+  .backlinks a:hover { color: var(--signal); }
+
+  .shell {
+    max-width: 78rem;
+    margin: 0 auto;
+    padding: 0 2rem 5rem;
+    display: grid;
+    grid-template-columns: var(--rail) minmax(0, 1fr);
+    gap: 3.5rem;
+    align-items: start;
+  }
+
+  .rail { position: sticky; top: 0; padding: 2.5rem 0; max-height: 100vh; overflow-y: auto; }
+
+  .rail h2 {
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--faint);
+    margin: 0 0 0.85rem;
+    font-weight: 400;
+  }
+
+  .rail ol { list-style: none; margin: 0 0 1.9rem; padding: 0; display: flex; flex-direction: column; gap: 0.1rem; }
+
+  .rail a {
+    display: block;
+    padding: 0.28rem 0 0.28rem 0.85rem;
+    border-left: 2px solid var(--rule);
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 0.87rem;
+  }
+
+  .rail a:hover { color: var(--ink); border-left-color: var(--rule-strong); }
+  .rail a:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+
+  main { padding: 2.5rem 0 0; min-width: 0; }
+
+  .part { margin-bottom: 4rem; scroll-margin-top: 1.5rem; }
+
+  .part-head {
+    display: flex;
+    align-items: baseline;
+    gap: 0.9rem;
+    padding-bottom: 0.7rem;
+    border-bottom: 2px solid var(--ink);
+    margin-bottom: 1.9rem;
+  }
+
+  .part-head .num { font-family: var(--mono); font-size: 0.78rem; color: var(--signal); letter-spacing: 0.08em; }
+
+  .part-head h2 {
+    font-family: var(--serif);
+    font-size: 1.72rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin: 0;
+    text-wrap: balance;
+  }
+
+  h3 { font-family: var(--serif); font-size: 1.24rem; font-weight: 600; margin: 2.4rem 0 0.7rem; text-wrap: balance; }
+
+  h4 {
+    font-family: var(--sans);
+    font-size: 0.78rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--faint);
+    font-weight: 600;
+    margin: 1.8rem 0 0.6rem;
+  }
+
+  p, ul.prose, ol.prose { max-width: var(--measure); }
+  p { margin: 0 0 1rem; text-wrap: pretty; }
+
+  ul.prose, ol.prose {
+    margin: 0 0 1.1rem;
+    padding-left: 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  a { color: var(--signal); text-underline-offset: 0.16em; }
+  a:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 2px; }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.875em;
+    background: var(--sunk);
+    padding: 0.1em 0.36em;
+    border-radius: 3px;
+    border: 1px solid var(--rule);
+    word-break: break-word;
+  }
+
+  pre {
+    margin: 0 0 1.2rem;
+    padding: 1rem 1.15rem;
+    background: var(--sunk);
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--signal);
+    border-radius: 4px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 0.84rem;
+    line-height: 1.62;
+  }
+
+  pre code { background: none; border: none; padding: 0; font-size: inherit; word-break: normal; }
+  pre .c { color: var(--faint); }
+  pre .k { color: var(--signal); }
+
+  .note {
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--signal);
+    background: var(--surface);
+    border-radius: 4px;
+    padding: 1rem 1.2rem;
+    margin: 0 0 1.4rem;
+    max-width: var(--measure);
+  }
+
+  .note.refuse { border-left-color: var(--warn); }
+  .note p:last-child, .note ul:last-child { margin-bottom: 0; }
+
+  .note .tag {
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: var(--signal);
+    display: block;
+    margin-bottom: 0.35rem;
+  }
+
+  .note.refuse .tag { color: var(--warn); }
+
+  .scroller { overflow-x: auto; margin: 0 0 1.4rem; }
+
+  table.doc { border-collapse: collapse; width: 100%; min-width: 32rem; font-size: 0.9rem; }
+
+  table.doc th {
+    text-align: left;
+    font-size: 0.7rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--faint);
+    font-weight: 600;
+    padding: 0 1rem 0.5rem 0;
+    border-bottom: 1px solid var(--rule-strong);
+    white-space: nowrap;
+  }
+
+  table.doc td {
+    padding: 0.62rem 1rem 0.62rem 0;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+    color: var(--muted);
+  }
+
+  table.doc td:first-child { color: var(--ink); }
+  table.doc td.m, table.doc th.m { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 0.84rem; }
+
+  .pill {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    padding: 0.08rem 0.45rem;
+    border-radius: 3px;
+    border: 1px solid currentColor;
+    white-space: nowrap;
+  }
+
+  .pill.pass { color: var(--pass); background: var(--pass-soft); }
+  .pill.warn { color: var(--warn); background: var(--warn-soft); }
+  .pill.fail { color: var(--fail); background: var(--fail-soft); }
+  .pill.info { color: var(--signal); background: var(--signal-soft); }
+
+  figure.flow { margin: 0 0 1.6rem; }
+  figure.flow svg { width: 100%; height: auto; max-width: 56rem; display: block; }
+  figure.flow figcaption {
+    font-family: var(--mono); font-size: 0.74rem; color: var(--faint);
+    margin-top: 0.6rem; letter-spacing: 0.02em;
+  }
+  .flow .box { fill: var(--surface); stroke: var(--rule-strong); }
+  .flow .box.accent { stroke: var(--signal); }
+  .flow .chip { fill: var(--sunk); stroke: var(--rule); }
+  .flow .edge { stroke: var(--rule-strong); fill: none; }
+  .flow .edge.accent { stroke: var(--signal); }
+  .flow text { font-family: var(--sans); fill: var(--ink); }
+  .flow text.t { font-size: 14px; font-weight: 600; }
+  .flow text.s { font-size: 11.5px; fill: var(--muted); font-family: var(--mono); }
+  .flow text.e { font-size: 11px; fill: var(--faint); font-family: var(--mono); }
+  .flow text.e.on { fill: var(--signal); }
+
+  ol.steps {
+    list-style: none;
+    counter-reset: step;
+    margin: 0 0 1.5rem;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    max-width: var(--measure);
+  }
+
+  ol.steps > li {
+    counter-increment: step;
+    display: grid;
+    grid-template-columns: 2rem minmax(0, 1fr);
+    gap: 0 0.9rem;
+  }
+
+  ol.steps > li::before {
+    content: counter(step);
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--signal);
+    border: 1px solid var(--rule-strong);
+    border-radius: 50%;
+    width: 1.7rem;
+    height: 1.7rem;
+    display: grid;
+    place-items: center;
+    margin-top: 0.15rem;
+  }
+
+  ol.steps h4 { margin: 0.1rem 0 0.5rem; font-size: 0.82rem; }
+
+  footer {
+    max-width: 78rem;
+    margin: 0 auto;
+    padding: 2rem;
+    border-top: 1px solid var(--rule);
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 0.76rem;
+  }
+
+  @media (max-width: 60rem) {
+    .shell { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 1.35rem 4rem; }
+    .rail { position: static; max-height: none; padding: 2rem 0 0; }
+    .rail ol { flex-direction: row; flex-wrap: wrap; gap: 0.35rem 1.1rem; margin-bottom: 1.2rem; }
+    .rail a { border-left: none; padding-left: 0; }
+    .masthead-inner { padding: 2rem 1.35rem 1.35rem; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
+
+  html { scroll-behavior: smooth; }
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="eyebrow">Proposal · later implementation · two applications</div>
+    <h1>GlassContext as the domain-docs preprocessor</h1>
+    <p class="standfirst">
+      For tasks that need a vendor API the local worker does not know — ROS&nbsp;2, the hsbcad
+      SDK, anything of that shape — GlassContext prepares a version-pinned corpus.
+      GlassCoder retrieves on demand. GlassContext does not serve.
+    </p>
+    <div class="specstrip">
+      <div><b>Status</b> proposal — not implemented</div>
+      <div><b>Producer</b> GlassContext Module B · FILE 8 · examples</div>
+      <div><b>Consumer</b> GlassCoder worker (Qwen3.8-27B-NVFP4)</div>
+      <div><b>Motivating domains</b> ROS 2 · hsbcad API</div>
+      <div><b>Rule</b> prepare, do not serve · retrieve, do not dump</div>
+      <div><b>Date</b> 2026-08-26</div>
+    </div>
+    <div class="backlinks">
+      <a href="../index.html">← Operator’s guide</a>
+      <a href="../glasscontext-glasscoder-guide.html">Pairing guide</a>
+      <a href="glasscontext-preprocessor.html">The preprocessor analysis</a>
+      <a href="mcp-retrieval.html">Retrieval over MCP</a>
+      <a href="glasscontext-csharp-apps.html">Small–medium C# apps</a>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="rail" aria-label="Contents">
+    <h2>Sections</h2>
+    <ol>
+      <li><a href="#idea">0 · The idea</a></li>
+      <li><a href="#why">1 · Why the 27B needs this</a></li>
+      <li><a href="#split">2 · Prepare, do not serve</a></li>
+      <li><a href="#today">3 · What already exists</a></li>
+      <li><a href="#domains">4 · Two domains, one setup</a></li>
+      <li><a href="#gaps">5 · What Module B will not ingest</a></li>
+      <li><a href="#retrieval">6 · Optional search, later</a></li>
+      <li><a href="#refuse">7 · What not to do</a></li>
+      <li><a href="#measure">8 · How to know it helped</a></li>
+      <li><a href="#work">9 · Shape of the work</a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+    <!-- ============ 0 ============ -->
+    <section class="part" id="idea">
+      <div class="part-head"><span class="num">00</span><h2>The idea</h2></div>
+
+      <p>
+        Qwen3.8-27B-NVFP4 is a capable local worker on one Blackwell GPU. It will still
+        <b>invent</b> <code>rclcpp</code> signatures, QoS profiles, and hsbcad SDK names, because
+        those APIs are not in its weights the way <code>System.Collections.Generic</code> is.
+        That is a knowledge gap. The harness already knows how to close knowledge gaps:
+        a lean always-loaded root, and retrieval on demand.
+      </p>
+
+      <p>
+        GlassContext is the producer of that retrieval corpus. Its pairing standfirst is the
+        whole job: <em>it documents the code the project will call, so the worker looks a
+        signature up instead of inventing one.</em> <code>docs/llms/</code> is not a description
+        of source that does not exist yet. It is an API reference for a dependency the new
+        project consumes — a sibling library, a vendor SDK, a ROS&nbsp;2 distro.
+      </p>
+
+      <p>
+        This note is that pairing, pointed at <b>external, versioned, often proprietary
+        APIs</b> rather than an in-house C# sibling. The motivating cases are ROS&nbsp;2 and
+        the hsbcad SDK. The consumer is the 27B worker with thinking off. The compile against
+        the real SDK remains the oracle.
+      </p>
+
+      <div class="note">
+        <span class="tag">capability ≈ model × harness × context</span>
+        <p>
+          This work only multiplies the <b>context</b> term, and only the part of context that
+          is knowledge and convention. It does not buy long-horizon planning, and it does not
+          buy tool-call fidelity — constrained decoding already owns that. A wrong-but-fluent
+          retrieved page is worse than no page, because the 27B will trust it.
+        </p>
+      </div>
+    </section>
+
+    <!-- ============ 1 ============ -->
+    <section class="part" id="why">
+      <div class="part-head"><span class="num">01</span><h2>Why the 27B needs this</h2></div>
+
+      <p>
+        The learning guide’s split still holds. Context repays two deficits of a workstation-tier
+        model and not the other two:
+      </p>
+
+      <div class="scroller">
+        <table class="doc">
+          <thead><tr><th>Docs / RAG help</th><th>They do not help</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>Wrong API, wrong package, wrong distro or SDK year</td>
+              <td>Long-horizon planning (“split this into nodes”)</td>
+            </tr>
+            <tr>
+              <td>Naming, overloads, required includes</td>
+              <td>Tool-call format (already grammar-constrained)</td>
+            </tr>
+            <tr>
+              <td>“How do I register a connection in hsbcad 2025”</td>
+              <td>A compile that would have caught the hallucination</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        The 27B is dense, NVFP4, ~21–25&nbsp;GB, thinking switchable. On a 1× RTX PRO 6000 it is
+        the right daily worker. Thinking stays <b>Off</b> for that role — run
+        <code>b1b9763c</code> already showed the default think-block eating
+        <code>MaxOutputTokens</code> before the first tool call. Retrieval does not replace
+        that switch.
+      </p>
+
+      <p>
+        The 262K native window makes dumping tempting. Do not. Hybrid attention makes long
+        context possible; it does not make it free. Every GlassCoder step re-prefills. Bloated
+        root context is paid on step 0 and on step 22. The winning pattern is unchanged: a
+        ~470-token <code>CLAUDE.agent.md</code> plus pages on disk.
+      </p>
+    </section>
+
+    <!-- ============ 2 ============ -->
+    <section class="part" id="split">
+      <div class="part-head"><span class="num">02</span><h2>Prepare, do not serve</h2></div>
+
+      <p>
+        Two verbs that must stay apart. GlassContext <b>prepares</b> the corpus. GlassCoder
+        <b>retrieves</b>. Neither application becomes a vector database at inference time.
+      </p>
+
+      <figure class="flow">
+        <svg viewBox="0 0 900 430" role="img" aria-label="SDK sources into GlassContext; artifacts on disk; GlassCoder retrieves and writes the target; the compile is the oracle.">
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <rect class="box" x="24" y="28" width="230" height="118" rx="6"/>
+          <text class="t" x="40" y="56">Dependency sources</text>
+          <text class="s" x="40" y="78">hsbcad SDK · .cs</text>
+          <text class="s" x="40" y="96">ROS 2 includes · .h .hpp</text>
+          <text class="s" x="40" y="114">vendor samples</text>
+          <text class="s" x="40" y="132">read-only, version-pinned</text>
+
+          <rect class="box accent" x="320" y="28" width="210" height="118" rx="6"/>
+          <text class="t" x="336" y="56">GlassContext</text>
+          <text class="s" x="336" y="78">Module B · DocGen</text>
+          <text class="s" x="336" y="96">intent once per SDK release</text>
+          <text class="s" x="336" y="114">writes no application source</text>
+          <text class="s" x="336" y="132">PathGuard</text>
+
+          <rect class="chip" x="596" y="28" width="280" height="118" rx="6"/>
+          <text class="s" x="612" y="56">CLAUDE.agent.md — identity</text>
+          <text class="s" x="612" y="76">distro / SDK year in FILE 8</text>
+          <text class="s" x="612" y="96">docs/llms/** + .intent.json</text>
+          <text class="s" x="612" y="116">examples, not a second dump</text>
+          <text class="s" x="612" y="136">WORKPLAN.md · oracles</text>
+
+          <rect class="box accent" x="320" y="230" width="210" height="110" rx="6"/>
+          <text class="t" x="336" y="258">GlassCoder</text>
+          <text class="s" x="336" y="280">27B-NVFP4 · thinking Off</text>
+          <text class="s" x="336" y="298">grep / read_file on docs</text>
+          <text class="s" x="336" y="316">ladder = real SDK compile</text>
+
+          <rect class="box" x="596" y="230" width="280" height="110" rx="6"/>
+          <text class="t" x="612" y="258">Target repository</text>
+          <text class="s" x="612" y="280">the app being written</text>
+          <text class="s" x="612" y="298">ReadablePaths += docs/llms</text>
+          <text class="s" x="612" y="316">WritablePaths = src, tests</text>
+
+          <path class="edge" d="M254 87 L314 87" marker-end="url(#ah)"/>
+          <path class="edge accent" d="M530 87 L590 87" marker-end="url(#ah)"/>
+          <path class="edge accent" d="M736 146 L736 188 L425 188 L425 224" marker-end="url(#ah)"/>
+          <text class="e on" x="448" y="180">root + corpus on disk</text>
+          <path class="edge" d="M530 285 L590 285" marker-end="url(#ah)"/>
+          <text class="e" x="534" y="274">creates src/**</text>
+        </svg>
+        <figcaption>
+          GlassContext is offline relative to the agent loop. The 27B never talks to it.
+        </figcaption>
+      </figure>
+
+      <div class="scroller">
+        <table class="doc">
+          <thead><tr><th>Verb</th><th>Who</th><th>When</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>Prepare</td>
+              <td>GlassContext Module B, FILE 8, examples, workplan</td>
+              <td>Once per SDK / distro release, human-gated accept</td>
+            </tr>
+            <tr>
+              <td>Retrieve</td>
+              <td>GlassCoder <code>grep</code> / <code>read_file</code> (later, optional <code>docs_search</code>)</td>
+              <td>During a run, budgeted</td>
+            </tr>
+            <tr>
+              <td>Serve</td>
+              <td>Nobody. No MCP daemon inside GlassContext. No vector DB in vLLM.</td>
+              <td>—</td>
+            </tr>
+            <tr>
+              <td>Adjudicate</td>
+              <td>Verification ladder against the installed SDK</td>
+              <td>After every applied change</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ 3 ============ -->
+    <section class="part" id="today">
+      <div class="part-head"><span class="num">03</span><h2>What already exists</h2></div>
+
+      <p>
+        Almost every intake this idea needs is already named. The work is pointing them at a
+        vendor SDK and keeping FILE 8 small.
+      </p>
+
+      <div class="scroller">
+        <table class="doc">
+          <thead><tr><th>Already built</th><th>Where</th><th>Use here</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><code>SiblingRepoRoots</code> + <code>FileExtensions</code> default <code>.h</code>, <code>.cs</code></td>
+              <td class="m">GlassContext <code>ProjectConfig</code></td>
+              <td>ROS 2 headers and hsbcad C# in the same product</td>
+            </tr>
+            <tr>
+              <td><code>HeaderParser</code> / <code>RoslynMemberReader</code></td>
+              <td class="m">GlassContext Core</td>
+              <td>Signatures from source, not from a PDF</td>
+            </tr>
+            <tr>
+              <td>Path-mirrored <code>docs/llms/**.md</code> + <code>.intent.json</code></td>
+              <td class="m">Module B</td>
+              <td>The corpus. Intent once per SDK release</td>
+            </tr>
+            <tr>
+              <td><code>CLAUDE.agent.md</code> (~470 tokens)</td>
+              <td class="m">FILE 8 / <code>AgentProfileEmitter</code></td>
+              <td><code>Context:RootContextFiles</code> — distro/year, “do not invent types”</td>
+            </tr>
+            <tr>
+              <td><code>ExamplesFolders</code></td>
+              <td class="m">Module A</td>
+              <td>Convention matching; better than manuals</td>
+            </tr>
+            <tr>
+              <td><code>ReadablePaths</code> for sibling docs</td>
+              <td class="m">GlassCoder Workspace</td>
+              <td>Without this, every lookup is denied</td>
+            </tr>
+            <tr>
+              <td>MCP retrieval, off, 3 calls / 3 000 chars / anti-search-loop</td>
+              <td class="m">GlassCoder <code>Retrieval</code></td>
+              <td>Shape of a later <code>docs_search</code>, not the first ship</td>
+            </tr>
+            <tr>
+              <td><code>AgentProvider: GlassCoder</code></td>
+              <td class="m">GlassContext intent runner</td>
+              <td>Enrichment tokens can be the local 27B; writes stay in GlassContext</td>
+            </tr>
+            <tr>
+              <td><code>StandardArms.NoContext</code></td>
+              <td class="m">GlassCoder Lab</td>
+              <td>The A/B this feature has to beat</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note refuse">
+        <span class="tag">the ReadablePaths foot-gun</span>
+        <p>
+          DocGen writes sibling pages into the sibling’s <code>docs/llms/</code> when that tree
+          is writable, otherwise into <code>CLAUDEDOCS_&lt;sibling&gt;/</code> in the target
+          repo. GlassCoder runs in the <em>target</em>. If the sibling path is not on
+          <code>ReadablePaths</code>, the run looks like one where documentation did not help.
+          The pairing guide already says this; it is the first config check for these domains.
+        </p>
+      </div>
+    </section>
+
+    <!-- ============ 4 ============ -->
+    <section class="part" id="domains">
+      <div class="part-head"><span class="num">04</span><h2>Two domains, one setup</h2></div>
+
+      <p>
+        Same GlassContext project shape. Different sibling, different extensions, same FILE 8
+        discipline: pin the version, tell the worker where to look, do not paste the API.
+      </p>
+
+      <div class="scroller">
+        <table class="doc">
+          <thead>
+            <tr><th></th><th>hsbcad API</th><th>ROS 2</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Sibling</td>
+              <td>C# SDK checkout or a source-shaped export of the public API</td>
+              <td>Distro includes (<code>rclcpp</code>, your packages) — one distro only</td>
+            </tr>
+            <tr>
+              <td class="m">FileExtensions</td>
+              <td class="m">.cs</td>
+              <td class="m">.h, .hpp</td>
+            </tr>
+            <tr>
+              <td>Parser</td>
+              <td>Roslyn</td>
+              <td>HeaderParser (Doxygen)</td>
+            </tr>
+            <tr>
+              <td>Version pin in FILE 8</td>
+              <td>e.g. hsbcad 2025.2 — not “latest”</td>
+              <td>e.g. Jazzy — not Humble, not Rolling</td>
+            </tr>
+            <tr>
+              <td>Oracle</td>
+              <td>Project that references the real assemblies; a test that constructs one object</td>
+              <td><code>colcon</code> / interface generation / a node that builds</td>
+            </tr>
+            <tr>
+              <td>Regen trigger</td>
+              <td>SDK year change</td>
+              <td>Distro change</td>
+            </tr>
+            <tr>
+              <td>IP</td>
+              <td>Local only. Do not send vendor text to a cloud embedder</td>
+              <td>Public docs exist; still pin, still prefer headers over HTML</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>GlassContext — Module A and B</h3>
+
+<pre><code><span class="c"># hsbcad-shaped .glassproj (illustrative)</span>
+RepoRoot            = the application being written
+SiblingRepoRoots    = [ path-to-hsbcad-sdk ]
+ExamplesFolders     = [ vendor sample that compiles ]
+FileExtensions      = [.cs]
+includeMainRepo     = false     <span class="c"># that tree is GlassCoder's output</span>
+includeSiblingDll   = true
+intentEnrichment    = true      <span class="c"># once per SDK release, not per task</span>
+
+<span class="c"># ROS 2-shaped</span>
+SiblingRepoRoots    = [ path-to-jazzy-include-or-rclcpp ]
+FileExtensions      = [.h, .hpp]</code></pre>
+
+      <h3>FILE 8 — what the 27B always sees</h3>
+
+<pre><code><span class="c">&lt;!-- AUTO-GENERATED by GlassContext — agent profile (FILE 8). --&gt;</span>
+# Domain
+- hsbcad: 2025.2 SDK at the sibling root — grep docs/llms and the headers, do not invent types
+- ROS 2 distro: Jazzy (not Humble, not Rolling)
+- How to look up: grep the SDK pages; if the symbol is not there, say so rather than guess</code></pre>
+
+      <p>
+        That is the entire always-loaded domain brief. Everything else is
+        <code>read_file</code> on a mirrored page. Do not raise
+        <code>MaxRootContextTokens</code> (6 000) to fit a manual.
+      </p>
+
+      <h3>GlassCoder — consume</h3>
+
+<pre><code>Context:RootContextFiles   = [ CLAUDE.agent.md ]
+Workspace:ReadablePaths   += sibling docs/llms   <span class="c"># or CLAUDEDOCS_* fallback</span>
+Workspace:WritablePaths    = [ src, tests ]
+Models:Roles:worker        = Qwen3.8-27B-NVFP4, Reasoning.Level = Off
+Retrieval:Enabled          = false     <span class="c"># first ship; grep is enough for APIs</span></code></pre>
+
+      <h3>Intent on the local worker</h3>
+
+      <p>
+        Path 2 enrichment can run through <code>AgentProvider: GlassCoder</code> so the 27B
+        spends the tokens and GlassContext still performs every write. Keep a stronger
+        reviewer on the accept gate when the SDK is proprietary and must not be wrong. Enrich
+        the types that carry rules — connection, transaction, node lifecycle — not every DTO.
+      </p>
+    </section>
+
+    <!-- ============ 5 ============ -->
+    <section class="part" id="gaps">
+      <div class="part-head"><span class="num">05</span><h2>What Module B will not ingest</h2></div>
+
+      <p>
+        Module B walks <b>source</b>. Defaults are <code>.h</code> and <code>.cs</code>. That
+        is enough for the two motivating SDKs if they exist as trees. It is not a documentation
+        crawler.
+      </p>
+
+      <div class="scroller">
+        <table class="doc">
+          <thead><tr><th>Input</th><th>Today</th><th>Later, if grep on docs/llms fails</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>hsbcad PDF / CHM / vendor HTML</td>
+              <td><span class="pill fail">not ingested</span></td>
+              <td>Curated markdown in examples, or a one-off conversion to a source-shaped tree</td>
+            </tr>
+            <tr>
+              <td>Assemblies + XML comments, no source</td>
+              <td><span class="pill warn">needs stubs</span></td>
+              <td>Generate a source-shaped API tree before DocGen; do not teach Roslyn to read PDBs first</td>
+            </tr>
+            <tr>
+              <td>ROS 2 <code>.msg</code> / <code>.srv</code> / <code>.action</code></td>
+              <td><span class="pill fail">HeaderParser will emit junk</span></td>
+              <td>A dedicated parser, or leave them to <code>ros2 interface show</code> as an oracle</td>
+            </tr>
+            <tr>
+              <td>Python ROS 2 packages</td>
+              <td><span class="pill fail">out of FileExtensions</span></td>
+              <td>Only if the application being written is Python; this pairing is C# / C++ headers</td>
+            </tr>
+            <tr>
+              <td><code>docs.ros.org</code> crawl</td>
+              <td><span class="pill fail">not a sibling repo</span></td>
+              <td>Prefer headers. Mixing Humble HTML into a Jazzy workspace is how RAG hurts</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        Vendor prose — “how a timber connection is modelled”, “when to use a service vs a
+        topic” — belongs in <code>ExamplesFolders</code> or a handful of curated markdown
+        files, not a second 80k-token root. Ten compiling snippets do more for the 27B than
+        four hundred pages of conceptual RAG.
+      </p>
+    </section>
+
+    <!-- ============ 6 ============ -->
+    <section class="part" id="retrieval">
+      <div class="part-head"><span class="num">06</span><h2>Optional search, later</h2></div>
+
+      <p>
+        For API work, <code>grep</code> on path-mirrored markdown is the retriever. A vector
+        index is only worth building if that grep is the thing that fails — conceptual “how
+        do I” questions whose answer is not a symbol name.
+      </p>
+
+      <p>
+        If it is built, it clones the Learn tool shape already in
+        <code>config/appsettings.json</code>, it does not invent a parallel RAG agent:
+      </p>
+
+      <ul class="prose">
+        <li><code>docs_search</code> / <code>docs_fetch</code> — two tools, locally authored
+            descriptions, namespaced.</li>
+        <li>Corpus = GlassContext’s <code>docs/llms/</code> for that project, nothing else
+            on the first pass.</li>
+        <li>Same gates: <code>MaxCallsPerRun: 3</code>, <code>MaxResultChars: 3000</code>
+            (run <code>c5eb67f6</code> already showed uncapped fetch blowing the window),
+            <code>MaxCallsWithoutAppliedChange: 2</code>.</li>
+        <li><code>AllowProactive: true</code> only on these domain tasks, never on the C#
+            repair suite.</li>
+        <li>Index on CPU (Grace, or the Windows host). The 27B GPU does not hold the
+            embedding table.</li>
+        <li>hsbcad text stays local. No cloud embedder.</li>
+        <li>Hybrid: symbol / BM25 first, dense second. Exact API lookup must not depend on
+            cosine similarity.</li>
+        <li>Learn and GitHub stay off so schema rent stays small. A tool the model can see
+            is a tool it can pick.</li>
+      </ul>
+
+      <p>
+        GlassContext still does not run at inference time. It only produced the pages the
+        index reads.
+      </p>
+    </section>
+
+    <!-- ============ 7 ============ -->
+    <section class="part" id="refuse">
+      <div class="part-head"><span class="num">07</span><h2>What not to do</h2></div>
+
+      <div class="note refuse">
+        <span class="tag">these look like RAG and are the wrong first move</span>
+        <ul class="prose">
+          <li><b>Do not fine-tune 27B-NVFP4 on the manuals.</b> Distros and SDK years drift.
+              A LoRA is stale the day the vendor ships. hsbcad text in weights is a messy IP
+              object. If you later fine-tune, do it on successful GlassCoder trajectories
+              (tool sequences that compiled), not on PDF prose.</li>
+          <li><b>Do not wire RAG inside vLLM.</b> The 27B stays a next-token model. Search is
+              a tool, same as <code>learn_search</code>.</li>
+          <li><b>Do not turn GlassContext into a RAG daemon</b> — no MCP server, no
+              <code>/search</code>, no resident index in the WPF process.</li>
+          <li><b>Do not dump <code>docs/llms</code> into <code>RootContextFiles</code></b> or
+              raise <code>MaxContextTokens</code> “to make room.” FILE 8 stays small.</li>
+          <li><b>Do not mix ROS distros or hsbcad years in one corpus.</b> Stale pages are
+              how retrieval makes the 27B worse.</li>
+          <li><b>Do not turn thinking back on</b> because “the task is hard.” Retrieval does
+              not survive a 4k-token think that never becomes a tool call.</li>
+          <li><b>Do not let retrieval justify a write.</b> The ladder still compiles against
+              the real SDK. Approval stays on for vendor trees if the operator wants it.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ============ 8 ============ -->
+    <section class="part" id="measure">
+      <div class="part-head"><span class="num">08</span><h2>How to know it helped</h2></div>
+
+      <p>
+        The current suite is self-contained. A perfect domain corpus scores zero on it. This
+        feature needs tasks whose answer is not in the application repo and not reliably in
+        the 27B’s weights — a current hsbcad overload used correctly, a Jazzy-only API used
+        correctly. Writing those fixtures is part of the work.
+      </p>
+
+      <div class="scroller">
+        <table class="doc">
+          <thead><tr><th>Arm</th><th>Lever</th><th>Watch</th></tr></thead>
+          <tbody>
+            <tr>
+              <td class="m">no-context</td>
+              <td>FILE 8 empty, no <code>docs/llms</code> on ReadablePaths</td>
+              <td>Baseline hallucination rate, compile errors per edit</td>
+            </tr>
+            <tr>
+              <td class="m">file8-only</td>
+              <td><code>CLAUDE.agent.md</code> loaded, no sibling docs</td>
+              <td>Whether the version pin and “do not invent” line earn their tokens</td>
+            </tr>
+            <tr>
+              <td class="m">with-docs</td>
+              <td>FILE 8 + <code>docs/llms</code> readable, grep only</td>
+              <td>pass@1, edits-to-green — the arm the feature lives or dies by</td>
+            </tr>
+            <tr>
+              <td class="m">with-intent</td>
+              <td>Same plus Path 2 sidecars</td>
+              <td>Whether gotchas move anything grep of signatures did not</td>
+            </tr>
+            <tr>
+              <td class="m">docs-tools-only</td>
+              <td>Optional later: <code>docs_search</code> registered, answers stubbed</td>
+              <td>Tool-call validity / steps — cost of the extra tools</td>
+            </tr>
+            <tr>
+              <td class="m">with-docs-search</td>
+              <td>Optional later: real fetch, 3-call budget</td>
+              <td>Only after grep-on-pages is the bottleneck</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        Same task suite, same 27B, thinking Off. Watch pass@1, compile errors per edit,
+        steps-to-solve, and wall-clock. A single “it found the right overload once” is not a
+        win. If <code>with-docs</code> does not beat <code>no-context</code> on an API-heavy
+        fixture, do not build search.
+      </p>
+    </section>
+
+    <!-- ============ 9 ============ -->
+    <section class="part" id="work">
+      <div class="part-head"><span class="num">09</span><h2>Shape of the work</h2></div>
+
+      <p>
+        New series <b>D</b>, so it does not collide with workplan 77–84 (the GlassContext
+        pairing already in flight) or with the MCP retrieval tasks that shipped as 54–63.
+        D1–D4 are the first ship. D5–D7 wait on evidence from D4.
+      </p>
+
+      <div class="scroller">
+        <table class="doc">
+          <thead><tr><th>#</th><th>Task</th><th>Est.</th><th>Depends on</th></tr></thead>
+          <tbody>
+            <tr>
+              <td class="m">D1</td>
+              <td>
+                Operator recipe: a <code>.glassproj</code> template for a vendor SDK sibling
+                (hsbcad-shaped and ROS-shaped), FILE 8 domain stanza, GlassCoder
+                <code>ReadablePaths</code> for sibling <code>docs/llms</code> or the
+                <code>CLAUDEDOCS_*</code> fallback. No new code if the pairing guide’s
+                sibling path already works — prove it on one SDK checkout.
+              </td>
+              <td class="m">0.5d</td>
+              <td class="m">—</td>
+            </tr>
+            <tr>
+              <td class="m">D2</td>
+              <td>
+                FILE 8: a short, generated domain block (SDK id, year/distro, “grep the
+                sibling pages, do not invent types”) that survives regeneration and stays
+                well under the 6k root budget. Reviewer scores conciseness, not completeness.
+              </td>
+              <td class="m">0.5d</td>
+              <td class="m">C1′ / task 77</td>
+            </tr>
+            <tr>
+              <td class="m">D3</td>
+              <td>
+                Two Lab fixtures whose correct API is not in the application repo: one
+                hsbcad-shaped (or a stand-in public C# SDK if the vendor tree cannot be
+                committed), one ROS/C++-header-shaped. Oracle is compile + a named test
+                against the real or stubbed SDK.
+              </td>
+              <td class="m">1.5d</td>
+              <td class="m">D1</td>
+            </tr>
+            <tr>
+              <td class="m">D4</td>
+              <td>
+                Arms <code>no-context</code> / <code>file8-only</code> / <code>with-docs</code>
+                / <code>with-intent</code> on D3. Read pass@1, compile errors per edit,
+                steps-to-solve. Stop or continue on that number.
+              </td>
+              <td class="m">0.5d</td>
+              <td class="m">D2, D3</td>
+            </tr>
+            <tr>
+              <td class="m">D5</td>
+              <td>
+                Only if D4 shows grep missing conceptual pages: local
+                <code>docs_search</code> / <code>docs_fetch</code> over
+                <code>docs/llms</code>, same Retrieval policy and cache as Learn. Corpus is
+                GlassContext output. hsbcad stays on disk.
+              </td>
+              <td class="m">2d</td>
+              <td class="m">D4, retrieval 54–63</td>
+            </tr>
+            <tr>
+              <td class="m">D6</td>
+              <td>
+                Source-shaped export for SDKs that ship as assemblies + XML docs only
+                (hsbcad-like). A generator, not a DocGen rewrite. Output is a tree Module B
+                already understands.
+              </td>
+              <td class="m">1.5d</td>
+              <td class="m">D4, if the SDK has no <code>.cs</code></td>
+            </tr>
+            <tr>
+              <td class="m">D7</td>
+              <td>
+                ROS interface files (<code>.msg</code> / <code>.srv</code> / <code>.action</code>)
+                as a first-class sibling extension, or a documented decision to leave them to
+                <code>ros2 interface show</code> as an oracle and never put them through
+                HeaderParser.
+              </td>
+              <td class="m">1d</td>
+              <td class="m">D4</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Acceptance for the first ship (D1–D4)</h3>
+
+      <ul class="prose">
+        <li>A GlassContext run against a sibling SDK writes <code>docs/llms</code> and a FILE 8
+            that names the version and the lookup rule, and writes no application source.</li>
+        <li>A GlassCoder run with that FILE 8 on <code>RootContextFiles</code> and the sibling
+            docs on <code>ReadablePaths</code> can <code>read_file</code> a mirrored page.
+            The same run without <code>ReadablePaths</code> is denied, loudly.</li>
+        <li><code>with-docs</code> is measured against <code>no-context</code> on D3. The
+            delta is recorded even if it is zero or negative.</li>
+        <li>Thinking remains Off on the worker. FILE 8 is not an excuse to raise output
+            ceilings.</li>
+        <li>No vendor PDF is in the root context. No GlassContext process is listening on a
+            port.</li>
+      </ul>
+
+      <h3>Order of operations, for an operator who has the SDKs today</h3>
+
+      <ol class="steps">
+        <li>
+          <h4>Point GlassContext at the SDK, not the app</h4>
+          <p>
+            Sibling = hsbcad checkout or Jazzy includes. Main-repo DocGen off. Examples on.
+            Accept FILE 8 and the llms tree. Regen when the vendor year changes.
+          </p>
+        </li>
+        <li>
+          <h4>Point GlassCoder at those pages</h4>
+          <p>
+            <code>RootContextFiles</code> = FILE 8. <code>ReadablePaths</code> includes the
+            sibling docs. Worker = 27B-NVFP4, thinking Off. Ladder compiles against the
+            installed SDK.
+          </p>
+        </li>
+        <li>
+          <h4>Measure before search</h4>
+          <p>
+            Run D3-shaped tasks with docs on and off. If grep of mirrored pages already
+            drops invented types, stop. D5 is a sequel, not a prerequisite.
+          </p>
+        </li>
+      </ol>
+
+      <div class="note">
+        <span class="tag">Read with</span>
+        <p>
+          <a href="../glasscontext-glasscoder-guide.html">Producer and consumer</a> is the
+          operating manual this proposal assumes. <a href="mcp-retrieval.html">Retrieval over
+          MCP</a> is the policy D5 must reuse, not replace.
+          <a href="glasscontext-csharp-apps.html">Small–medium C# apps</a> still holds for
+          the application being written; this note is the dependency surface that application
+          calls when the sibling is a vendor SDK rather than <code>Acme.Billing</code>.
+        </p>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<footer>
+  GlassCoder proposal · GlassContext as the domain-docs preprocessor · not implemented ·
+  2026-08-26 ·
+  companion to <a href="../glasscontext-glasscoder-guide.html">the pairing guide</a> and
+  <a href="mcp-retrieval.html">retrieval over MCP</a>
+</footer>
+</body>
+</html>

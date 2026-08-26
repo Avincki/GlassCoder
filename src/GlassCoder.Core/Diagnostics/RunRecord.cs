@@ -1,4 +1,4 @@
-using GlassCoder.Core.Provenance;
+﻿using GlassCoder.Core.Provenance;
 using GlassCoder.Tools.Planning;
 
 namespace GlassCoder.Core.Diagnostics;
@@ -64,6 +64,19 @@ public sealed record RunRecord
 
     /// <summary>The model's closing text, when it produced one.</summary>
     public string? FinalText { get; init; }
+
+    /// <summary>
+    /// What the run actually executed, counted: test executions and how many of them were cache
+    /// hits, launches and how many typed into the window, edits applied (workplan task 88). Null
+    /// for a run that did none of those, and for every run recorded before this was.
+    /// <para>
+    /// Persisted rather than derived, because the facts behind it do not survive the log: the
+    /// transcript's copy of a tool result is redacted and capped, and a reused answer looks exactly
+    /// like a fresh one once it is prose. See <see cref="RunLedger"/> for the runs this was written
+    /// from.
+    /// </para>
+    /// </summary>
+    public string? Ledger { get; init; }
 
     /// <summary>Prompt tokens across the run.</summary>
     public required long InputTokens { get; init; }

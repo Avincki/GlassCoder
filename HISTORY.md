@@ -9,6 +9,86 @@ do, because those are what a later session cannot cheaply rediscover.
 
 ---
 
+## 2026-08-26 — Three things the harness knew and never said
+
+**Shipped.** Workplan task 88, from the retrospective on run `60f02f2c`
+(`docs/retrospectives/retro-20260826-203504.md`). Its three accepted items are one sentence said
+three ways: a fact existed inside the harness, had exactly one reader, and whoever needed it was
+never told.
+
+- **A stage report below a substance floor is a failed stage.** `RetrospectiveReviewer` decided a
+  stage was reviewed on `report.Length > 0`. Stage 1 of that run read the source, both project
+  files, the tests and the whole five-run transcript, wrote *"Here's the review."* as prose the
+  harness never reads, and called `StructuredOutput` with `{"report":"Report follows."}` - fifteen
+  characters, 94 seconds, $0.8298, persisted as a green stage under the harness's own heading and
+  handed verbatim to stages 2 and 3 as evidence. The did-not-complete wording those directives
+  already carried never fired. A report now counts as a review only if it could be one: a few
+  hundred characters, across more than one line.
+- **The no-input launch hedge names the probe that would answer it.** Six launches across five runs
+  read *"nothing was typed into it, so this is what it shows at rest"*; the window was driven only
+  after the operator typed the words "with random numbers", 33 steps after `launch_app` shipped the
+  capability. It now carries the syntax.
+- **The run summary carries a ledger of what the run actually executed.** `RunLedger` counts test
+  executions and how many were cache hits, launches and how many drove input, and edits applied.
+  It appears on the status bar and in the run header of the retrospective's digest.
+
+**Decided**
+
+- **The substance floor keeps the stub rather than replacing it.** The fifteen characters are the
+  evidence that the stage went wrong; discarding them is what turned the original diagnosis into a
+  hunt through `~/.claude/projects/*.jsonl` matching file modification times. `Reviewed` goes
+  false, `Failure` says *"The reviewer returned a placeholder rather than a report"*, and `Report`
+  still holds what came back - the same shape task 68 established for a stage capped after
+  answering.
+- **The floor is not a quality bar.** A short review is a review, and a floor that refused one
+  would trade this defect for a worse one: a stage that answered reported as a stage that did not.
+  It is the smallest thing that separates a report from a pointer to one, and it says so at the
+  call site. The optional re-ask the retrospective offered was not taken - detection is the item,
+  and a re-ask spends a stage's ceiling on a guess about why the first answer was a stub.
+- **The probe example stays in placeholders.** `probe:"<name>=12; <name>!; <name>?"` rather than
+  invented control names, because run 457867c7 was sent `Box=0`, got nothing back, and wrote two
+  `x:Name` attributes into shipped markup to make the harness's example true. The sweep prints the
+  identities the window actually offers, one paragraph up, and the sentence points at those.
+- **Task 70's rule, applied to a success.** "The refusal names the way out" has only ever been
+  applied to failures. `[ok]` plus a caveat turns out to be where the harness loses information,
+  and it loses it to any model that reads an `[ok]` as a completed step.
+- **The ledger is a statement of record, never a gate.** It does not refuse a claim, contradict one,
+  or reach the model mid-run. This repository has twice paid for gates that would not concede. A
+  run that executed none of these declares nothing rather than three zeroes, and a run recorded
+  before the ledger existed says nothing rather than zero.
+- **Counted from both doors.** The prompt tells the model not to call `run_tests` itself, so a
+  ledger keyed to tool calls alone would report zero executions for a run whose tests ran a dozen
+  times - the failure `RunProgressSentry`'s test-outcome rule was rewritten to avoid.
+  `VerificationReport.TestRun` is already the ladder's own account of "the rung that ran a suite",
+  so both organs count the same event, and `RungResult.Reused` carries the cache hit up.
+- **Counted as it happens and persisted on the run record, not derived from the log.** A reused
+  answer is distinguishable from a fresh one only at the moment the tool returns it, and the
+  transcript's copy of an observation is redacted and capped - so a ledger derived afterwards would
+  be a count of what survived the log. `RuntimeEvidence` owns the launch tally because it is the
+  organ that sees every launch, the ones it serves from its own memory included; a reused launch
+  counts as a launch and never as an input this run sent.
+- **`ToolCallRecord.ServedFromCache` and `StepVerificationRecord.RanTests`/`TestsReused` are new
+  fields on the log schema.** Written because they are cheap and greppable across runs, and read by
+  nothing yet - the ledger reads its own counters. That is deliberate: the transcript is the
+  teaching artifact, and a fact the harness acted on that the transcript cannot show is the shape
+  of defect this whole entry is about.
+
+**Open**
+
+- The fourth ticked-adjacent item, `model-line-carries-the-reasoning-level`, is unticked in the
+  retrospective and unimplemented: `DescribeModels` still hands the reviewer the checkpoint and
+  stops, so a process reviewer denied the setting will keep asserting a reasoning level from
+  thinking-character counts. Cheap, and worth more than any detector proposed off the same
+  evidence.
+- The ledger reaches the operator and the retrospective. It does not reach the completion critique,
+  which still judges the diff and the tree. Whether a panel handed "3 launches, none of which typed
+  into the window" votes differently is a question about many runs, and asking it means recording
+  the ledger beside the verdict first.
+- Workplan task 87 - the overlay on a monitor at a different scale from the primary - is still
+  open and is unrelated to this entry.
+
+---
+
 ## 2026-08-26 — A launch somebody can watch
 
 **Shipped.** Workplan task 85: presentation mode. A **Presentation** box on the shell header,

@@ -1,4 +1,4 @@
-using GlassCoder.Core.Metrics;
+﻿using GlassCoder.Core.Metrics;
 using Microsoft.Extensions.AI;
 
 namespace GlassCoder.Core.Agent;
@@ -156,6 +156,13 @@ public sealed record AgentRunResult
 
     /// <summary>The model's last text response, if it produced one.</summary>
     public string? FinalText { get; init; }
+
+    /// <summary>
+    /// What the run actually executed, counted, for the sentence the operator reads beside the
+    /// run's own account of itself (workplan task 88). Null when the run executed none of the
+    /// things this counts. See <see cref="Diagnostics.RunLedger"/>.
+    /// </summary>
+    public string? Ledger { get; init; }
 
     /// <summary>Prompt tokens across the run.</summary>
     public long InputTokens { get; init; }

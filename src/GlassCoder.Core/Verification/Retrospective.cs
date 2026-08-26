@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using GlassCoder.Core.Diagnostics;
@@ -693,6 +693,7 @@ public static class RetrospectiveTranscript
     /// <param name="Goal">The goal it was given, when something recorded one.</param>
     /// <param name="Models">Which models answered in it, in the order they first did.</param>
     /// <param name="Reasoning">What it was asked to think and what it thought, from <see cref="ReasoningInUse"/>; null when nothing says.</param>
+    /// <param name="Ledger">What the run executed, counted, from <see cref="RunRecord.Ledger"/>; null when the run recorded none.</param>
     private sealed record RunHeader(
         string RunId,
         string TaskId,
@@ -701,7 +702,8 @@ public static class RetrospectiveTranscript
         long Tokens,
         string? Goal,
         IReadOnlyList<ModelInUse> Models,
-        string? Reasoning = null);
+        string? Reasoning = null,
+        string? Ledger = null);
 
     /// <summary>
     /// What is known about one run, from whichever record carries it: the request for the run the
@@ -727,13 +729,20 @@ public static class RetrospectiveTranscript
                 // The steps win over the request even for the subject run: the request describes
                 // the run, but only the steps witnessed which model answered.
                 models.Count > 0 ? models : request.Models,
-                reasoning);
+                reasoning,
+
+                // Off the run record even for the subject run, because the record is the only
+                // thing that has it: the ledger is counted as the run happens and written once,
+                // and the steps it was counted from carry a redacted, capped copy of the
+                // observations rather than the flags.
+                record?.Ledger);
         }
 
         if (record is not null)
         {
             return new RunHeader(
-                runId, record.TaskId, record.StopReason, record.Steps, record.TotalTokens, record.Goal, models, reasoning);
+                runId, record.TaskId, record.StopReason, record.Steps, record.TotalTokens, record.Goal, models,
+                reasoning, record.Ledger);
         }
 
         return new RunHeader(
@@ -856,6 +865,14 @@ public static class RetrospectiveTranscript
         if (!string.IsNullOrWhiteSpace(run.Reasoning))
         {
             text.AppendLine(CultureInfo.InvariantCulture, $"- Reasoning: {run.Reasoning}");
+        }
+
+        // What the run executed, beside what it said about it (workplan task 88). The reviewers
+        // above this line have twice reconstructed a contradiction between the two by reading
+        // every step; this is the same fact, counted by the harness, at the top of the run.
+        if (!string.IsNullOrWhiteSpace(run.Ledger))
+        {
+            text.AppendLine(CultureInfo.InvariantCulture, $"- What it executed: {run.Ledger}");
         }
 
         if (subject)

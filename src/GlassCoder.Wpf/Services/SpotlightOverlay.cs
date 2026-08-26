@@ -147,10 +147,16 @@ public sealed class SpotlightOverlay : IActionSpotlight, IDisposable
 
         _window.Show();
 
-        // Screen pixels to canvas units in one step, which is also what makes this DPI-correct:
-        // UI Automation reports physical pixels, and PointFromScreen is the conversion WPF applies
-        // for the display this window is actually on. Doing the arithmetic by hand against a
-        // scale factor read from somewhere else is how an overlay ends up 25% off on a laptop.
+        // Screen pixels to canvas units in one step: UI Automation reports physical pixels, and
+        // PointFromScreen is the conversion WPF applies for the display this window is on.
+        //
+        // Correct while every display runs at the same scale, and only then - see workplan task
+        // 87. The transform this applies is *this window's*, and this window spans the whole
+        // virtual desktop, so WPF resolves it against whichever monitor the window most overlaps.
+        // Convert a rectangle that lives on another monitor at another scale and the ring drifts
+        // by the ratio between them, further off the further from the origin the control sits.
+        // Task 86 keeps the launched window on the shell's screen, which is what makes this
+        // unreachable in practice rather than what makes it right.
         Point topLeft = _canvas.PointFromScreen(new Point(cue.Target.Left, cue.Target.Top));
         Point bottomRight = _canvas.PointFromScreen(
             new Point(cue.Target.Left + cue.Target.Width, cue.Target.Top + cue.Target.Height));

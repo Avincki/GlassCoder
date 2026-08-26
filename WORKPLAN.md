@@ -1192,3 +1192,112 @@ Verified against a running application rather than only in tests: a throwaway co
 Acceptance: with Presentation ticked, `launch_app` against a desktop project rings each control it touches with a caption saying what it is doing, types values a character at a time, and leaves the window up for two seconds after the last step; with it unticked the launch is byte-for-byte the report it was before and takes a fifth of the time. Depends on task 71.
 
 1334 tests green, +14.
+
+## 86. A presented launch opens the application where the audience is looking
+
+- [x] **Estimated time:** 0.5d
+
+Presentation mode paces a launch for a person in a room and rings each control it touches, and on a second monitor it did both on a screen nobody could see. Nothing in the launch ever said where the application should open: `LaunchAppTool` starts the executable with a working directory and no placement at all, so the window landed wherever Windows and its own `WindowStartupLocation` put it. In Teams one screen is shared, and half the time the demonstration happened on the other one - with the overlay faithfully drawing a ring on it.
+
+- [x] **`IWindowPlacement`, beside `IWindowPresence` and for its reason.** Moving another process's window is the one piece of this that is platform knowledge; everything else about launching an application is the same everywhere. `WindowPlacement` lives in `GlassCoder.Tools.Windows` because `Tools` targets `net10.0` and stays there - a window-manager call in it would be a platform assumption in a library that has none.
+- [x] **The anchor is a handle, not a rectangle.** A rectangle is wrong three ways: the shell's `Left` and `Top` are device-independent units needing a conversion the shell would have to get right, they can only be read on the UI thread while the launch calls from a background one, and a rectangle captured earlier is stale the moment the operator moves the window. `PresentationMode.Anchor` carries the `HWND`, published once at `SourceInitialized`, and the position is read at the moment of use - so moving the shell between two launches moves where the next one opens.
+- [x] **It moves and never resizes.** Not a nicety: the probe's sweep carries a clipping oracle that reports a control outside its window as a defect, so a harness that resized the window before reading it would manufacture the defects it then reported against the model's own work. A window larger than the monitor is pinned to that monitor's top-left rather than shrunk to fit.
+- [x] **Centred on the shell, clamped into the shell monitor's work area.** The shell is the window the operator has already put on the screen they are sharing, so centring on it puts the application mid-frame with the transcript behind it. The clamp is what a shell tucked against an edge needs, and the work area rather than the whole panel is what keeps a centred window's title bar out from under the taskbar.
+- [x] **Presentation only, and only with somewhere to put it.** A run does many launches and nobody is watching any of them, so rearranging the operator's desktop to no audience would be a liberty the tool has no reason to take. A zero anchor - a host with no shell - leaves the window exactly where the operating system put it.
+- [x] **Before the first cue, then a beat.** The probe rings a control at the coordinates UI Automation reports for it, so a window moved after that would leave the highlight where the window used to be. The beat is for the application to finish laying out where it now is: crossing between two monitors at different scales sends it a DPI change and a fresh layout pass, and the rectangles read before that pause belong to the screen it came from.
+- [x] **`SWP_NOACTIVATE`, and no z-order.** Bringing the window forward is the probe's own job, and doing it twice from two places is how a window whose bindings commit on focus loss commits twice.
+- [x] **The summary says the window was moved.** Everything after it was read off a window this tool had just relocated, and the rest of the summary is careful about separating what the harness did from what it observed. A window that would not move says nothing rather than claiming a move that never happened.
+- [x] Tests: thirteen - eight on the centring arithmetic (the middle of the shell, the size untouched, a shell at either edge, the taskbar, a window larger than the screen pinned rather than shrunk, a half pixel resolved before the cast, and a work area away from the origin), four on the launch (the move landing before the first cue and on the handle the shell published, the summary saying so and staying quiet when the window would not move, and the window left alone both unpresented and unanchored), and one at the composition root that the desktop actually supplies the placement.
+
+Acceptance: with Presentation ticked on a two-monitor desk, `launch_app` opens the application centred over the GlassCoder window rather than wherever Windows chose, so the demonstration and its highlight happen on the screen being shared; with it unticked the launch is byte-for-byte the report it was before and touches nothing on the desktop. Depends on task 85.
+
+1347 tests green, +13.
+
+## 87. The overlay is correct when GlassCoder is not on the primary screen
+
+- [ ] **Estimated time:** 0.5d
+
+Task 86 puts the launched window over the shell, which means every cue lands on the shell's monitor - and that is containment rather than a fix. `SpotlightOverlay` still builds **one** window the size of the whole virtual desktop and converts screen pixels to canvas units with `PointFromScreen`. A .NET WPF app is PerMonitorV2 DPI aware by default, so a window's `Left`/`Top`/`Width`/`Height` resolve against exactly one scale factor - the monitor WPF assigns the window to - while `SystemParameters.VirtualScreen*` is computed against the *primary* monitor's. Those are the same number only when every display runs at the same scale.
+
+Dormant today because GlassCoder is placed on the primary screen and the displays match. It wakes up the moment the shell is on a panel at a different scale from the primary: WPF gives the virtual-desktop-spanning overlay the DPI of whichever monitor it most overlaps, the cue rectangles come from UI Automation in physical pixels, and the ring drifts by the ratio of the two scales - further off the further right and down the control sits.
+
+- [ ] **One monitor per cue, not one window for the desktop.** Position the overlay to the bounds of the monitor holding the target, so the window is wholly on one display at one scale. Reposition or rebuild when a cue crosses to another. The layered surface drops from every screen combined to one, which is also what stops a two-4K desk recompositing 16MP for a breathing glow.
+- [ ] **Explicit scale, not `PointFromScreen`.** Take the target monitor's physical bounds and its scale directly and compute `(cue.Left - monitorLeft) / scale`. The transform `PointFromScreen` applies is the overlay window's own, which is the assumption that is wrong; arithmetic against a scale read from the monitor in question is inspectable at the call site.
+- [ ] **Caption placement follows for free.** `captionTop`'s "room above?" test compares against the canvas top and `captionLeft` clamps to the canvas width - both meaning the whole virtual desktop today, so a caption near the right edge of one monitor spills across the bezel onto the next. When the canvas *is* the monitor, both already say what the code reads as saying.
+- [ ] **Handle `DpiChanged`.** There is no handler at all, so a window that changes scale keeps the geometry it was built with.
+- [ ] **Extract the arithmetic.** `(monitor bounds, monitor scale, cue rect, caption width)` to `(ring rect, caption position)` as a pure function, leaving the WPF window a thin shell - the same split task 86 used for `WindowCentring`, and for the same reason: mixed DPI cannot be fabricated on a build agent and three rectangles and a scale factor can. `SpotlightOverlayTests` currently constrains only window lifetime, so this is additive.
+
+Acceptance: with GlassCoder on a 150% panel beside a 100% primary, a presented launch rings each control it touches at the right screen coordinates, and a caption near a screen edge stays on that screen. Depends on tasks 85 and 86.
+
+## 88. Three things the harness knew and never said
+
+- [x] **Estimated time:** 1d
+
+From the retrospective on run `60f02f2c` (`docs/retrospectives/retro-20260826-203504.md`), whose three
+accepted items are one sentence said three ways: a fact existed inside the harness, had exactly one
+reader, and the person or the stage that needed it was never told. The instrument broke and nothing
+noticed; a launch stated a gap and withheld the remedy; and two of five runs ended on a report
+contradicted by flags the harness was holding at that moment.
+
+- [x] **A stage report below a substance floor is a failed stage.** `RetrospectiveReviewer` decided a
+      stage was reviewed on `report.Length > 0`. Stage 1 of that run read the source, both project
+      files, the tests and the whole five-run transcript, wrote *"Here's the review."* as prose the
+      harness never reads, and called `StructuredOutput` with `{"report":"Report follows."}` -
+      fifteen characters, 94 seconds, $0.8298, persisted as a green stage under the harness's own
+      `# The code this run produced` heading and handed verbatim to stages 2 and 3. The
+      did-not-complete wording those two directives already carried never fired. A report is now a
+      review only if it could be one: a few hundred characters, across more than one line. The text
+      is kept either way - the fifteen characters are the evidence the stage went wrong, and
+      throwing them away is what made the original diagnosis a hunt through session files. The
+      floor is deliberately generous and is not a quality bar: a short review is still a review,
+      and refusing one would trade this defect for a worse one.
+- [x] **The no-input launch hedge names the probe that would answer it.** *"nothing was typed into
+      it, so this is what it shows at rest"* states the gap and withholds the remedy. Six launches
+      across five runs read it; the window was driven only after the operator typed the words "with
+      random numbers", 33 steps after `launch_app` shipped the capability. It now carries the probe
+      syntax - `probe:"<name>=12; <name>!; <name>?"` - with what each form does and where the names
+      come from. Task 70's rule, applied for the first time to an observation that *succeeded*: the
+      refusal names the way out, and so does the success that fell short. Placeholders rather than
+      an invented example, because run 457867c7 was sent `Box=0`, got nothing, and wrote two
+      x:Name attributes into shipped markup to make the harness's example true.
+- [x] **The run summary carries a ledger of what the run actually executed.** Run 2 reported "3
+      trials" over one execution, one cache hit and a `build`; run 4 reported a trial table and
+      "the app is stable" over three launches that typed nothing. `ToolInvocation.ServedFromCache`
+      reached one reader, the progress sentry's streak counter; `RuntimeEvidence`'s typed-into-it
+      flag reached the completion panel and stopped. `RunLedger` counts test executions and how
+      many were cache hits, launches and how many drove input, and edits applied, and the line
+      appears on the status bar the operator reads and in the run header of the digest the
+      retrospective consumes.
+- [x] **Both doors, on the sentry's precedent.** The prompt tells the model not to call `run_tests`
+      itself, so a ledger keyed to tool calls alone would report zero for a run whose tests ran a
+      dozen times. `VerificationReport.TestRun` is already the ladder's own account of "the rung
+      that ran a suite" - skipped and verified-nothing rungs are not it - so the ledger and the
+      sentry count the same event, and `RungResult.Reused` carries the cache hit up from the
+      observation.
+- [x] **Counted as it happens, persisted on the record.** A reused answer is distinguishable from a
+      fresh one only at the moment the tool returns it, and the transcript's copy of an observation
+      is redacted and capped - so a ledger derived from the log afterwards would be a count of what
+      survived the log. `RuntimeEvidence` owns the launch tally because it is the organ that sees
+      every launch, including the ones it serves from its own memory; a reused launch is counted as
+      a launch and never as an input this run sent.
+- [x] **A statement of record, never a gate.** It does not refuse a claim, contradict one, or reach
+      the model mid-run. This repository has twice paid for gates that would not concede. A run
+      that executed none of these declares nothing rather than three zeroes, and a run recorded
+      before the ledger existed says nothing rather than zero.
+- [x] Tests: twenty-three - eleven on the ledger's arithmetic and wording (the cache clause, the
+      no-parenthesis case, both doors, the launch and edit lines, the three counts as one line,
+      silence when there is nothing, and a listing that is not an execution), two on the loop (the
+      ledger on the result and on the run record, and a run with nothing to declare), two on the
+      digest (a run that says what it executed, and an older one that says nothing rather than
+      zero), two on the status bar, two on the launch tally (every launch counted, and a reused
+      answer that started nothing), two on the launch summary (the hedge naming the probe, and the
+      payload's drove-input flag), and two on the substance floor (a placeholder failing the stage
+      and reaching stage 2 as did-not-complete, and a short real review still passing).
+
+Acceptance: a retrospective whose first stage answers `{"report":"Report follows."}` shows that stage
+red and tells stage 2 its code review did not complete; a launch that swept a window nobody typed into
+prints the probe call that would drive it; and a run that reused a green suite ends with
+`1 test execution (1 served from cache, 0 new)` beside its completion and in the next retrospective's
+digest. Depends on tasks 67, 71 and 74.
+
+1370 tests green, +23.

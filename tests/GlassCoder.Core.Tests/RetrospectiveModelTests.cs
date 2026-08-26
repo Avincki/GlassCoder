@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using GlassCoder.Core.Diagnostics;
 using GlassCoder.Core.Verification;
 using GlassCoder.TestSupport;
@@ -384,6 +384,19 @@ public sealed class RetrospectiveModelTests
     private static FakeProcessRunner Probed() =>
         new FakeProcessRunner().Enqueue(0, JsonSerializer.Serialize(new { version = "1.0.0" }));
 
+    /// <summary>
+    /// A report long enough and broken across enough lines to be a review. A stage whose report
+    /// could be a placeholder is failed rather than passed on, so a one-line stub here would
+    /// script that failure into every test in this file.
+    /// </summary>
+    private const string AReview =
+        "Nothing of note.\n\nThe change is confined to the files named above and their tests, and " +
+        "the naming, error handling and threading in it match the surrounding code. Nothing it " +
+        "calls is misused, and the paths through it that nothing exercises are named below rather " +
+        "than left for a reader to find.\n\nThe tests call the product rather than asserting over " +
+        "literals, and each case fails if the behaviour under it is removed. Against the goal as " +
+        "stated the work is complete rather than merely compiling and passing.";
+
     private static string Report() =>
         JsonSerializer.Serialize(new
         {
@@ -393,7 +406,7 @@ public sealed class RetrospectiveModelTests
             duration_ms = 10,
             session_id = "s",
             modelUsage = new { },
-            structured_output = new { report = "Nothing of note." },
+            structured_output = new { report = AReview },
         });
 
     private static string Recommendations() =>
@@ -406,7 +419,7 @@ public sealed class RetrospectiveModelTests
             session_id = "s",
             structured_output = new
             {
-                report = "Nothing of note.",
+                report = AReview,
                 recommendations = Array.Empty<object>(),
             },
         });

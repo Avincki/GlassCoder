@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows.Threading;
 using GlassCoder.Core.Agent;
 using GlassCoder.Core.DependencyInjection;
@@ -465,6 +465,53 @@ public sealed class TestRunConvenienceTests
         saved.ShouldBe(["the real prompt"], "a run that never started has nothing worth remembering");
     }
 
+    /// <summary>
+    /// The ledger stands beside the run's own account of itself (workplan task 88).
+    /// <para>
+    /// Two of run 60f02f2c's five runs ended on a report contradicted by facts the harness was
+    /// holding at that moment - "3 trials" over one execution and a cache hit, "the app is stable"
+    /// over three launches that typed nothing - and each cost the operator a whole run to
+    /// discover. The status bar wraps, so there is room for the sentence.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void The_status_bar_says_what_the_run_actually_executed()
+    {
+        using TempWorkspace workspace = new();
+
+        string status = OverShell(
+            workspace,
+            new FakeUiStateStore(),
+            (dispatcher, shell) =>
+            {
+                shell.Goal = "do a test run with 3 trials";
+                shell.RunCommand.Execute(null);
+                UiThread.Pump(dispatcher, () => !shell.IsRunning).ShouldBeTrue("the stub run never finished");
+                return shell.Status;
+            },
+            ledger: "1 test execution (1 served from cache, 0 new)");
+
+        status.ShouldContain("Completed after 0 steps");
+        status.ShouldContain("1 test execution (1 served from cache, 0 new)");
+    }
+
+    [Fact]
+    public void A_run_with_nothing_to_declare_leaves_the_status_line_as_it_was()
+    {
+        using TempWorkspace workspace = new();
+
+        string status = OverShell(workspace, new FakeUiStateStore(), (dispatcher, shell) =>
+        {
+            shell.Goal = "what does this project do?";
+            shell.RunCommand.Execute(null);
+            UiThread.Pump(dispatcher, () => !shell.IsRunning).ShouldBeTrue("the stub run never finished");
+            return shell.Status;
+        });
+
+        status.ShouldNotContain("test execution");
+        status.ShouldNotContain("launch");
+    }
+
     // ── Scaffolding ──
 
     /// <summary>Presses Clean and pumps until its summary lands - the sweep is asynchronous.</summary>
@@ -495,15 +542,18 @@ public sealed class TestRunConvenienceTests
 
     /// <summary>Builds the whole shell, with the agent loop stubbed so Run finishes instantly.</summary>
     private static T OverShell<T>(
-        TempWorkspace workspace, FakeUiStateStore store, Func<Dispatcher, MainWindowViewModel, T> assert) =>
+        TempWorkspace workspace,
+        FakeUiStateStore store,
+        Func<Dispatcher, MainWindowViewModel, T> assert,
+        string? ledger = null) =>
         UiThread.Run(dispatcher =>
         {
-            using ServiceProvider provider = Build(dispatcher, workspace.Root, new FakeShell(), store);
+            using ServiceProvider provider = Build(dispatcher, workspace.Root, new FakeShell(), store, ledger);
             return assert(dispatcher, provider.GetRequiredService<MainWindowViewModel>());
         });
 
     private static ServiceProvider Build(
-        Dispatcher dispatcher, string repoRoot, FakeShell shell, FakeUiStateStore store)
+        Dispatcher dispatcher, string repoRoot, FakeShell shell, FakeUiStateStore store, string? ledger = null)
     {
         IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -528,7 +578,7 @@ public sealed class TestRunConvenienceTests
         // and the registry - and the stub loop keeps Run off the network entirely.
         services.AddSingleton<IDesktopShell>(shell);
         services.AddSingleton<IUiStateStore>(store);
-        services.Replace(ServiceDescriptor.Singleton<IAgentLoop>(new StubLoop()));
+        services.Replace(ServiceDescriptor.Singleton<IAgentLoop>(new StubLoop(ledger)));
 
         return services.BuildServiceProvider();
     }
@@ -551,7 +601,7 @@ public sealed class TestRunConvenienceTests
     }
 
     /// <summary>Completes immediately, so a shell test never waits on a model that is not there.</summary>
-    private sealed class StubLoop : IAgentLoop
+    private sealed class StubLoop(string? ledger = null) : IAgentLoop
     {
         public Task<AgentRunResult> RunAsync(AgentRunRequest request, CancellationToken cancellationToken = default) =>
             Task.FromResult(new AgentRunResult
@@ -562,6 +612,7 @@ public sealed class TestRunConvenienceTests
                 Steps = 0,
                 Elapsed = TimeSpan.Zero,
                 Messages = [],
+                Ledger = ledger,
             });
     }
 }
