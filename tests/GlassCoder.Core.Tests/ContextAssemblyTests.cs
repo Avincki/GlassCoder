@@ -362,6 +362,126 @@ public sealed class ContextAssemblyTests : IDisposable
         result.Messages.Count.ShouldBe(3);
     }
 
+    /// <summary>
+    /// The defect workplan task 89 was written from, and it is silent.
+    /// <para>
+    /// The digest reads <c>FunctionCallContent</c>, their observations and the last assistant text.
+    /// A <c>user</c>-role message carrying none of those - which is every <c>RunProgressSentry</c>
+    /// nudge and every budget warning - was dropped whole at the compaction horizon. The transcript
+    /// records that the nudge was emitted, and the assembled context is not what the transcript
+    /// shows, so nothing ever noticed that the run long enough to compact is exactly the run that
+    /// had been told it was repeating itself.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void A_pinned_note_survives_the_fold_that_takes_everything_around_it()
+    {
+        DigestCompactor compactor = new(new HeuristicTokenEstimator(Options.Create(new ContextOptions())));
+        List<ChatMessage> history =
+        [
+            new(ChatRole.System, "system"),
+            new(ChatRole.User, "goal"),
+            PinnedMessage.Create(ChatRole.User, "You have now sent that same failing call three times."),
+            new(ChatRole.User, "An ordinary aside nobody pinned."),
+        ];
+
+        for (int i = 0; i < 20; i++)
+        {
+            history.Add(new ChatMessage(ChatRole.Assistant, new string('a', 500)));
+        }
+
+        CompactionResult result = compactor.Compact(history, tokenBudget: 200, keepRecentTurns: 2);
+
+        result.Compacted.ShouldBeTrue();
+        result.Messages.Select(m => m.Text)
+            .ShouldContain("You have now sent that same failing call three times.");
+
+        // And the pin is the exception, not a new rule for user messages: what was not pinned is
+        // folded exactly as it was before.
+        result.Messages.Select(m => m.Text).ShouldNotContain("An ordinary aside nobody pinned.");
+
+        // Still pinned on the way out, so the next compaction keeps it too.
+        result.Messages.Count(m => m.IsPinned()).ShouldBe(1);
+    }
+
+    [Fact]
+    public void A_pin_inside_the_recent_window_is_not_repeated()
+    {
+        // It is already there verbatim. Lifting it out of the fold as well would say the same
+        // sentence twice in one prompt, which reads to a model as emphasis it was never given.
+        DigestCompactor compactor = new(new HeuristicTokenEstimator(Options.Create(new ContextOptions())));
+        List<ChatMessage> history = [new(ChatRole.System, "system"), new(ChatRole.User, "goal")];
+
+        for (int i = 0; i < 20; i++)
+        {
+            history.Add(new ChatMessage(ChatRole.Assistant, new string('a', 500)));
+        }
+
+        history.Add(PinnedMessage.Create(ChatRole.User, "Two of your last three steps changed nothing."));
+
+        CompactionResult result = compactor.Compact(history, tokenBudget: 200, keepRecentTurns: 2);
+
+        result.Messages.Count(m => m.Text == "Two of your last three steps changed nothing.").ShouldBe(1);
+    }
+
+    [Fact]
+    public void A_pinned_block_over_its_cap_drops_the_oldest_and_says_so()
+    {
+        // A pin that never expires is a context leak with a polite name. The cap is the bound and
+        // the digest is where the drop is declared - the digest already says how many messages it
+        // folded, and an undeclared drop is this task's own defect one layer up.
+        DigestCompactor compactor = new(new HeuristicTokenEstimator(Options.Create(new ContextOptions())));
+        List<ChatMessage> history = [new(ChatRole.System, "system"), new(ChatRole.User, "goal")];
+
+        for (int i = 0; i < 5; i++)
+        {
+            history.Add(PinnedMessage.Create(ChatRole.User, $"note {i}"));
+            history.Add(new ChatMessage(ChatRole.Assistant, new string('a', 2000)));
+        }
+
+        CompactionResult result = compactor.Compact(history, tokenBudget: 200, keepRecentTurns: 2, maxPinned: 2);
+
+        // Four of the five pins are inside the fold; the newest is still in the recent window and
+        // was never at risk. The cap keeps two of the four, oldest dropped first.
+        List<string?> texts = [.. result.Messages.Select(m => m.Text)];
+        texts.ShouldNotContain("note 0");
+        texts.ShouldNotContain("note 1");
+        texts.ShouldContain("note 2");
+        texts.ShouldContain("note 3");
+        texts.ShouldContain("note 4");
+        result.Messages[2].Text.ShouldNotBeNull().ShouldContain("2 earlier notes were dropped");
+    }
+
+    [Fact]
+    public void A_run_that_pinned_nothing_compacts_exactly_as_it_did_before()
+    {
+        // The whole change is additive or it is a regression in the one mechanism every long run
+        // depends on.
+        DigestCompactor compactor = new(new HeuristicTokenEstimator(Options.Create(new ContextOptions())));
+        List<ChatMessage> history = [new(ChatRole.System, "system"), new(ChatRole.User, "goal")];
+
+        for (int i = 0; i < 20; i++)
+        {
+            history.Add(new ChatMessage(ChatRole.Assistant, new string('a', 500)));
+        }
+
+        CompactionResult result = compactor.Compact(history, tokenBudget: 200, keepRecentTurns: 2);
+
+        result.Messages.Count.ShouldBe(5); // system, goal, digest, and the two recent turns
+        result.Messages[2].Text.ShouldNotBeNull().ShouldNotContain("dropped to stay within");
+    }
+
+    [Fact]
+    public void The_pin_is_a_flag_on_the_message_and_not_a_shape_of_its_text()
+    {
+        // Prose that synthesis writes must never be prose that detection keys on - the rule the
+        // failure counter and AdvisoryNotices both follow.
+        new ChatMessage(ChatRole.User, "You have now sent that same failing call three times.")
+            .IsPinned().ShouldBeFalse();
+
+        PinnedMessage.Create(ChatRole.User, "anything at all").IsPinned().ShouldBeTrue();
+    }
+
     [Fact]
     public void The_estimator_scales_with_content_and_counts_tool_calls()
     {

@@ -176,6 +176,49 @@ public sealed class RunMetricsCollector
     /// </summary>
     public int UnverifiedVerifications { get; private set; }
 
+    /// <summary>Whether the barrier was armed for this run at all (workplan task 96).</summary>
+    public bool Supervised { get; set; }
+
+    /// <summary>Times the barrier armed and the worker was held at a boundary.</summary>
+    public int SupervisionPauses { get; private set; }
+
+    /// <summary>How many of those the tool's own result had already answered, for nothing.</summary>
+    public int SupervisionClearedOnRevalidation { get; private set; }
+
+    /// <summary>How many actually asked something of a model.</summary>
+    public int SupervisionDeliberations { get; private set; }
+
+    /// <summary>How many asked the worker for something rather than saying carry on.</summary>
+    public int SupervisionInterventions { get; private set; }
+
+    /// <summary>
+    /// Counts one arm-and-release (workplan task 96). The cheap outcomes are counted because they
+    /// are most of the design: a supervisor that never fires and one that fires and is always right
+    /// look identical unless the releases are on the record too.
+    /// </summary>
+    /// <param name="release">Why the worker was let go.</param>
+    /// <param name="deliberated">Whether anything was asked of a model.</param>
+    /// <param name="intervened">Whether the answer asked the worker for something.</param>
+    public void ObserveSupervision(string release, bool deliberated, bool intervened)
+    {
+        SupervisionPauses++;
+
+        if (string.Equals(release, "ClearedOnRevalidation", StringComparison.Ordinal))
+        {
+            SupervisionClearedOnRevalidation++;
+        }
+
+        if (deliberated)
+        {
+            SupervisionDeliberations++;
+        }
+
+        if (intervened)
+        {
+            SupervisionInterventions++;
+        }
+    }
+
     /// <summary>Records what one completion panel concluded.</summary>
     public void ObserveCompletionCritique(bool refuted)
     {
@@ -258,6 +301,11 @@ public sealed class RunMetricsCollector
             RetrievalCallsAllowed = Retrieval?.Allowed ?? 0,
             RetrievalCallsBlocked = Retrieval?.Blocked ?? new Dictionary<string, int>(StringComparer.Ordinal),
             RetrievalCharsReturned = Retrieval?.CharsReturned ?? 0,
+            Supervised = Supervised,
+            SupervisionPauses = SupervisionPauses,
+            SupervisionClearedOnRevalidation = SupervisionClearedOnRevalidation,
+            SupervisionDeliberations = SupervisionDeliberations,
+            SupervisionInterventions = SupervisionInterventions,
             CompletionCritiquePanels = CompletionCritiquePanels,
             CompletionCritiqueRefusals = CompletionCritiqueRefusals,
             CompletedOverRefutation = CompletedOverRefutation,

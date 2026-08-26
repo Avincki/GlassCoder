@@ -694,6 +694,7 @@ public static class RetrospectiveTranscript
     /// <param name="Models">Which models answered in it, in the order they first did.</param>
     /// <param name="Reasoning">What it was asked to think and what it thought, from <see cref="ReasoningInUse"/>; null when nothing says.</param>
     /// <param name="Ledger">What the run executed, counted, from <see cref="RunRecord.Ledger"/>; null when the run recorded none.</param>
+    /// <param name="Supervised">Whether a trajectory watcher could interrupt it - part of which arm it was.</param>
     private sealed record RunHeader(
         string RunId,
         string TaskId,
@@ -703,7 +704,8 @@ public static class RetrospectiveTranscript
         string? Goal,
         IReadOnlyList<ModelInUse> Models,
         string? Reasoning = null,
-        string? Ledger = null);
+        string? Ledger = null,
+        bool Supervised = false);
 
     /// <summary>
     /// What is known about one run, from whichever record carries it: the request for the run the
@@ -735,14 +737,15 @@ public static class RetrospectiveTranscript
                 // thing that has it: the ledger is counted as the run happens and written once,
                 // and the steps it was counted from carry a redacted, capped copy of the
                 // observations rather than the flags.
-                record?.Ledger);
+                record?.Ledger,
+                record?.Supervised ?? false);
         }
 
         if (record is not null)
         {
             return new RunHeader(
                 runId, record.TaskId, record.StopReason, record.Steps, record.TotalTokens, record.Goal, models,
-                reasoning, record.Ledger);
+                reasoning, record.Ledger, record.Supervised);
         }
 
         return new RunHeader(
@@ -873,6 +876,14 @@ public static class RetrospectiveTranscript
         if (!string.IsNullOrWhiteSpace(run.Ledger))
         {
             text.AppendLine(CultureInfo.InvariantCulture, $"- What it executed: {run.Ledger}");
+        }
+
+        // Which arm this was (workplan task 94). A supervised run and an unsupervised one are two
+        // arms, and a reviewer comparing two runs of one goal has to be told which is which before
+        // attributing a difference between them to anything else.
+        if (run.Supervised)
+        {
+            text.AppendLine("- This run was supervised: a trajectory watcher could interrupt it at a tool boundary.");
         }
 
         if (subject)
@@ -1296,6 +1307,24 @@ public static class RetrospectiveTranscript
             {
                 AppendPlanUpdate(text, ReadPlan(call), ref plan);
             }
+        }
+
+        // What the supervisor did at this step's boundary, and what it cost (workplan task 95). A
+        // retrospective on a supervised run that could not see the interventions would be
+        // reasoning about a run it had been shown three-quarters of - which is the shape of every
+        // defect the [ModelFacing] invariant one file over exists to prevent.
+        if (step.Supervision is { } supervision)
+        {
+            text.AppendLine(supervision.Verdict is { } verdict
+                ? string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"- supervision: {supervision.TriggerId} → {verdict} after {supervision.WaitedMs:F0} ms" +
+                    $"{(supervision.Reason is { Length: > 0 } why ? $" - {OneLine(why, 300)}" : string.Empty)}" +
+                    $"{(supervision.Forbid is { Count: > 0 } forbid ? $" [forbidden: {string.Join("; ", forbid)}]" : string.Empty)}")
+                : string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"- supervision: {supervision.TriggerId} released as {supervision.Release} " +
+                    $"after {supervision.WaitedMs:F0} ms, nothing asked"));
         }
 
         if (step.Verification is { } verification)

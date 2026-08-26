@@ -54,4 +54,16 @@ public sealed class ContextOptions
 
     /// <summary>Characters per token used by the heuristic estimator.</summary>
     public double CharactersPerToken { get; set; } = 4.0;
+
+    /// <summary>
+    /// How many pinned messages survive one compaction, newest first (workplan task 89).
+    /// <para>
+    /// A pin that never expires is a context leak with a polite name: forty steps of pinned
+    /// advisories would crowd out the work they are advice about. Eight, because the sentry's
+    /// nudges are one-shot per subject and there are not eight subjects in a healthy run - a run
+    /// that reaches the cap is a run whose real problem is the number of times it was told
+    /// something. Every drop is declared in the digest.
+    /// </para>
+    /// </summary>
+    public int MaxPinnedMessages { get; set; } = 8;
 }

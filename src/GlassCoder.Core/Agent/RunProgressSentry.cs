@@ -1,3 +1,4 @@
+using GlassCoder.Core.Supervision;
 using GlassCoder.Core.Verification;
 using GlassCoder.Tools.Registry;
 
@@ -41,8 +42,15 @@ namespace GlassCoder.Core.Agent;
 /// byte-identical failing climbs and run <c>4bf2eaeb</c> four, and this counter, whose nudge says
 /// precisely what both runs needed to hear, never left zero in either.
 /// </para>
+/// <para>
+/// Public since workplan task 91, on the terms <c>AdvisoryNotices</c> and <c>AbandonedIntents</c>
+/// already are: an organ of the loop whose rules are worth constraining directly, and whose
+/// <see cref="Triggers"/> tally is now part of what a run records rather than only advice it gives.
+/// Every rule below had been enforced for months and exercised only through the loop, which is a
+/// costly way to hold a threshold to its meaning.
+/// </para>
 /// </summary>
-internal sealed class RunProgressSentry
+public sealed class RunProgressSentry
 {
     /// <summary>Identical failures before the model is told it is repeating itself.</summary>
     private const int NudgeAfterIdenticalFailures = 3;
@@ -102,6 +110,98 @@ internal sealed class RunProgressSentry
     private bool _noticeOutstanding;
     private bool _noticeChallenged;
 
+    /// <summary>The tools whose call writes to the tree, for the file-churn counter.</summary>
+    private static readonly HashSet<string> WriteTools = new(StringComparer.Ordinal)
+    {
+        "edit_file", "create_file", "apply_patch", "delete_file", "move_file",
+    };
+
+    private readonly SupervisionOptions _supervision;
+
+    private readonly Dictionary<string, int> _triggers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _writesPerPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _churnedPaths = new(StringComparer.OrdinalIgnoreCase);
+    private string? _lastVerdict;
+    private bool _everVerifiedGreen;
+    private bool _budgetBurnFired;
+
+    /// <summary>Creates the sentry.</summary>
+    /// <param name="supervision">
+    /// Detector thresholds. The defaults are the sentry's own long-standing values, so naming and
+    /// counting its rules changes no behaviour - which is what lets the tally be trusted as
+    /// evidence about runs that already happened.
+    /// </param>
+    public RunProgressSentry(SupervisionOptions? supervision = null) =>
+        _supervision = supervision ?? new SupervisionOptions();
+
+    /// <summary>
+    /// How many times each named condition has been recognised in this run (workplan task 91).
+    /// <para>
+    /// Counted at the moment a threshold is crossed, which is the same moment the corresponding
+    /// nudge is armed - so this is an account of what the harness noticed, not of what it chose to
+    /// say. Three of these rules have been enforced for months and never counted, which is exactly
+    /// why "do these conditions predict failure" has never been an answerable question.
+    /// </para>
+    /// </summary>
+    public IReadOnlyDictionary<string, int> Triggers => _triggers;
+
+    private void Fired(string trigger) => _triggers[trigger] = _triggers.GetValueOrDefault(trigger) + 1;
+
+    /// <summary>
+    /// The conditions that hold <em>right now</em>, in a fixed order (workplan task 92).
+    /// <para>
+    /// Distinct from <see cref="Triggers"/>, which counts the moment each was first recognised and
+    /// never forgets. The barrier needs a predicate it can evaluate twice - once before a tool is
+    /// dispatched and once after its result is in the ledger - because the whole economy of the
+    /// design rests on the second evaluation being free: a step that applied a change clears the
+    /// failure counts, the repeat set and the read counts, so a condition armed before the tool ran
+    /// is frequently gone by the time the tool has finished, and nothing needs to be asked of a
+    /// model at all.
+    /// </para>
+    /// <para>
+    /// Ordered, not sorted by severity: two runs given the same ledger must arm on the same trigger
+    /// or a replayed run is not the run it replays.
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<string> LiveTriggers()
+    {
+        List<string> live = [];
+
+        if (_failureCounts.Values.Any(count => count >= NudgeAfterIdenticalFailures))
+        {
+            live.Add(SupervisionTrigger.SameError);
+        }
+
+        if (_stalledSteps >= NudgeAfterStalledSteps)
+        {
+            live.Add(SupervisionTrigger.RepeatCall);
+        }
+
+        if (_cachedVerifications >= NudgeAfterCachedVerifications ||
+            _testOutcomes.Values.Any(outcome => outcome.Count >= NudgeAfterRepeatedTestFailures))
+        {
+            live.Add(SupervisionTrigger.FlatVerify);
+        }
+
+        if (_supervision.DetectFileChurn &&
+            _writesPerPath.Values.Any(writes => writes >= _supervision.FileChurnWrites))
+        {
+            live.Add(SupervisionTrigger.FileChurn);
+        }
+
+        if (_budgetBurnFired)
+        {
+            live.Add(SupervisionTrigger.BudgetBurn);
+        }
+
+        if (_pathReads.Values.Any(reads => reads >= NudgeAfterSamePathReads))
+        {
+            live.Add(SupervisionTrigger.PathReread);
+        }
+
+        return live;
+    }
+
     /// <summary>Feeds one step's tool calls and whether the step applied any change.</summary>
     public void ObserveStep(IReadOnlyList<ToolInvocation> invocations, bool changesApplied)
     {
@@ -116,6 +216,11 @@ internal sealed class RunProgressSentry
         // nothing. A test outcome is only superseded by a different test outcome for the same
         // target - a green run, or a different failure.
         ObserveTestOutcomes(invocations);
+
+        // Before the applied-change reset and deliberately not cleared by it, for the reason the
+        // test-outcome counter is not: an edit is exactly what a churning run keeps producing, so a
+        // counter an edit cleared could never see churn at all.
+        ObserveWrites(invocations);
 
         if (changesApplied)
         {
@@ -151,6 +256,7 @@ internal sealed class RunProgressSentry
             if (count == NudgeAfterIdenticalFailures && _nudgedFailures.Add(key))
             {
                 _failureToNudge = key;
+                Fired(SupervisionTrigger.SameError);
             }
         }
 
@@ -180,6 +286,7 @@ internal sealed class RunProgressSentry
                 if (reads == NudgeAfterSamePathReads && _nudgedPathReads.Add(pathKey))
                 {
                     _pathReadToNudge = path;
+                    Fired(SupervisionTrigger.PathReread);
                 }
             }
 
@@ -199,7 +306,78 @@ internal sealed class RunProgressSentry
         if (anySucceeded)
         {
             _stalledSteps = anyNovel ? 0 : _stalledSteps + 1;
+            if (_stalledSteps == NudgeAfterStalledSteps)
+            {
+                Fired(SupervisionTrigger.RepeatCall);
+            }
         }
+    }
+
+    /// <summary>
+    /// Counts writes to one path that the verification verdict never answered (workplan task 91,
+    /// <c>FILE_CHURN</c>).
+    /// <para>
+    /// The one detector in the specification this harness genuinely did not have.
+    /// <see cref="PathReadNudge"/> counts a file <em>read</em> over and over, which is a different
+    /// failure. A file written four times while the climb keeps landing on the same verdict is a
+    /// model editing around a problem rather than at it - and every one of those edits honestly
+    /// resets the stall counter, the failure counter and the repeat set, because a change really
+    /// was applied. That is the blind spot, and it is the one runs ea9a1f66 and 216360bf exposed
+    /// for test outcomes, in the other half of the loop.
+    /// </para>
+    /// <para>
+    /// Cleared when the verdict moves rather than when an edit lands, for exactly that reason.
+    /// Counted once per path, on the sentry's own once-per-subject discipline.
+    /// </para>
+    /// </summary>
+    private void ObserveWrites(IReadOnlyList<ToolInvocation> invocations)
+    {
+        if (!_supervision.DetectFileChurn)
+        {
+            return;
+        }
+
+        foreach (ToolInvocation invocation in invocations)
+        {
+            if (invocation.Status != ToolCallStatus.Succeeded ||
+                !invocation.OutcomeOk ||
+                !WriteTools.Contains(invocation.ToolName) ||
+                PathOf(invocation) is not { } path)
+            {
+                continue;
+            }
+
+            int writes = _writesPerPath[path] = _writesPerPath.GetValueOrDefault(path) + 1;
+            if (writes >= _supervision.FileChurnWrites && _churnedPaths.Add(path))
+            {
+                Fired(SupervisionTrigger.FileChurn);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Counts a run that has spent most of its tokens without the tree ever having verified green
+    /// (workplan task 91, <c>BUDGET_BURN</c>).
+    /// <para>
+    /// <c>RunBudget.IsRunningOutOfSteps</c> is the nearest existing thing and it answers a
+    /// different question: it counts steps remaining and knows nothing about whether anything ever
+    /// passed. A run at 60% of its tokens with a green climb behind it is working; the same run
+    /// with no green climb at all has not yet shown that it can.
+    /// </para>
+    /// </summary>
+    /// <param name="fractionConsumed">Tokens spent as a fraction of the run's ceiling.</param>
+    public void ObserveBudget(double fractionConsumed)
+    {
+        if (!_supervision.DetectBudgetBurn ||
+            _budgetBurnFired ||
+            _everVerifiedGreen ||
+            fractionConsumed < _supervision.BudgetBurnFraction)
+        {
+            return;
+        }
+
+        _budgetBurnFired = true;
+        Fired(SupervisionTrigger.BudgetBurn);
     }
 
     /// <summary>Feeds the outcome of a post-step verification climb.</summary>
@@ -223,12 +401,29 @@ internal sealed class RunProgressSentry
             RecordTestOutcome(target, tests.Summary, tests.Passed);
         }
 
+        // The verdict this climb reached, as the churn counter reads it. A file edited three times
+        // while this string never moves is a run editing around a problem rather than at it; a
+        // verdict that changed means the last edit taught the run something, whatever it was.
+        string verdict = string.Concat(passed ? "green:" : "red:", failedRung ?? "-");
+
+        // The first climb of a run is not a verdict that moved - there was nothing for it to move
+        // from - and treating it as one would discard the very edit that provoked it. Only a
+        // second, different verdict says the last edit taught the run something.
+        if (_lastVerdict is not null && !string.Equals(verdict, _lastVerdict, StringComparison.Ordinal))
+        {
+            _writesPerPath.Clear();
+            _churnedPaths.Clear();
+        }
+
+        _lastVerdict = verdict;
+
         _lastVerificationFailed = !passed;
         _lastFailedRung = failedRung;
         if (passed)
         {
             // A tree that went green earns back the right to be challenged if it goes red again.
             _completionChallenged = false;
+            _everVerifiedGreen = true;
         }
 
         // A notice is not cleared by the next green climb - it is cleared by the next climb that
@@ -283,6 +478,7 @@ internal sealed class RunProgressSentry
             {
                 _nudgedAboutCachedVerification = true;
                 _cachedVerificationToNudge = true;
+                Fired(SupervisionTrigger.FlatVerify);
             }
         }
     }
@@ -358,6 +554,10 @@ internal sealed class RunProgressSentry
         if (count == NudgeAfterRepeatedTestFailures && _nudgedTestOutcomes.Add(target))
         {
             _testFailureToNudge = line;
+
+            // The same trigger as a stretch of cached verifications, because it is the same
+            // condition: verification that keeps producing the answer the run already had.
+            Fired(SupervisionTrigger.FlatVerify);
         }
     }
 

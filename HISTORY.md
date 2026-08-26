@@ -9,6 +9,125 @@ do, because those are what a later session cannot cheaply rediscover.
 
 ---
 
+## 2026-08-26 — The supervisor, built up from the pause
+
+**Shipped.** Workplan tasks 89–96, from
+`docs/NewFeatures/glasscoder-supervisor-spec.md`: a trajectory supervisor that watches a run for
+loops and dead ends and may interrupt it at a tool boundary, built in the order the specification's
+own §11 asks for - cheapest step first, and each one useful on its own if the next is never built.
+
+- **89.** An injected `user` message survives compaction. `PinnedMessage` marks it and
+  `DigestCompactor` lifts marked messages out of the fold, capped and declaring its drops.
+- **90.** `SupervisorLedger` projects a run into what a trajectory judge may read.
+- **91.** `RunProgressSentry`'s rules are named and counted, plus two it did not have; the tally
+  lands on the run record.
+- **92.** `SupervisionBarrier` - arm before the tool, revalidate after it, release always.
+- **93.** `ModelSupervisor` - a served role answering in a closed set through constrained decoding.
+- **94.** A **Supervision** box on the shell header, read once when Run is pressed.
+- **95.** The transcript names the supervisor and the shell shows the pause.
+- **96.** `SupervisionTrace`, `ReplaySupervisor` and `SupervisionRegret`, plus a `with-supervision`
+  ablation arm.
+
+**A defect found by specifying something else, and it was live**
+
+Task 89 is not supervisor scaffolding. `DigestCompactor` preserves the leading system messages and
+the first user message, folds everything older than the recent window into a digest, and that digest
+reads `FunctionCallContent`, their observations and the last assistant text - so **a `user`-role
+message carrying no tool call was dropped whole at the compaction horizon.** That is every
+`RunProgressSentry` nudge and every budget warning: the harness has been telling the model it is
+repeating itself and then quietly forgetting it said so, on exactly the runs long enough to need
+telling. Nothing measured it, because the transcript records that the nudge was *emitted* and the
+assembled context is not what the transcript shows. It would have been shipped a third time as a
+supervisor feature.
+
+**Decided**
+
+- **Most of §3 already existed.** `RunProgressSentry` is three of the specification's five
+  detectors: `REPEAT_CALL` is the per-step stall rule, `SAME_ERROR` is the failure counter keyed on
+  tool and the first line of the error, `FLAT_VERIFY` is the cached-verification and repeated-test
+  counters. What it never did was *count*. Naming and counting them changes no behaviour, which is
+  what lets the tally be read as evidence about runs that already happened - and turns "do these
+  conditions predict failure" into a question answerable against logs already on disk. Only
+  `FILE_CHURN` and `BUDGET_BURN` are new.
+- **The boundary against code claims is enforced in the projection, not the prompt.** The
+  specification argues §1 well and then leaves it to a system prompt, where it cannot live: the
+  obvious contents of a step ledger are edit bodies and compiler diagnostics. `SupervisorLedger` is
+  an allow-list of fields - a deny-list goes stale the first time a tool is added - and a failure
+  arrives as an opaque eight-character signature rather than its text. A path is identity; a path's
+  contents are not.
+- **The model call moved behind revalidation, and that is the whole economy.** The predicate runs
+  twice, and the second evaluation is free: a step that applied a change clears the failure counts,
+  the repeat set and the read counts, so a condition armed before the tool ran is frequently gone by
+  the time it finished. Both states are recorded, which is what makes "was that intervention
+  justified" answerable rather than a matter of taste.
+- **The arming deadline is keyed to the tool, not to a constant.** The specification's five minutes
+  expires on legitimate work - `launch_app` allows two minutes by its own cap and a cold build over
+  a solution outlasts either. The deadline is the in-flight call's own entitlement plus the
+  barrier's.
+- **A supervisor is a role, not a second client shape.** `ModelRoleOptions` already carries
+  endpoint, alias, transport, output cap, temperature, timeout, constrained decoding, reasoning and
+  prices, and `IChatClientFactory.GetClient(role)` already caches per role. A parallel `Supervisor:`
+  block duplicating the client half would mean two validators, two cost tables and two places to get
+  the output cap wrong. An unset endpoint falls back to the critic's, so the cheap arrangement - a
+  second system prompt against weights already served - is zero-config. The keyed-DI question the
+  specification marked `[VERIFY]` does not arise.
+- **The output ceiling starts at 1024, not 256.** Reasoning tokens count against the output budget,
+  so a supervisor that thinks and then emits a forty-token schema is truncated mid-schema, and the
+  truncation presents as a schema violation and reads as a model-quality problem. The harness
+  already detects that shape - `AgentStopReason.OutputTruncated`.
+- **Two switches, and they mean different things.**
+  `GlassCoder:Supervision:Enabled` supervises *every* run: a configuration lever, hashed into the
+  provenance stamp, which is what an ablation arm needs. `AgentRunRequest.Supervised` supervises
+  *this* run and is what the header box is. The box is deliberately not in `IConfiguration` - an
+  operator's checkbox in there would relabel every arm and make the runs on either side
+  incomparable, which is the argument task 85 used to keep Presentation out. The settings belong in
+  the hash; the on switch does not.
+- **The box is read like the second opinion, not like Presentation.** Read once when Run is pressed
+  and recorded on the run record, because supervision changes what the run *does* and a box swapped
+  mid-flight would make one run two arms. Unticked at every start: a demonstration is a session and
+  an experiment is a run.
+- **`REDIRECT` writes a forbidden list into the pinned block; that is the mechanism.** The reason
+  string is advice, and advice is not a mechanism. Without task 89 the durable half would have
+  evaporated at the first compaction, which is why 89 came first rather than last.
+- **The supervisor's message goes after the sentry's nudges**, so a step that fires both organs
+  reads as one turn: what was observed, then what it was judged to mean.
+- **`RunProgressSentry` is public now**, on the terms `AdvisoryNotices` and `AbandonedIntents`
+  already are. Its rules had been enforced for months and exercised only through the loop, which is
+  a costly way to hold a threshold to its meaning, and its tally is now part of what a run records
+  rather than only advice it gives.
+
+**Three `[VERIFY]` items in the specification, closed**
+
+- The tool-call parser question about injecting a separate `user` message after the tool result: it
+  is answered empirically, because every sentry nudge has been exactly that, in production, against
+  this template, for months.
+- `AsyncManualResetEvent` is not in the BCL - correct, and correct on `net10.0` too. The barrier
+  uses `SemaphoreSlim`/`CancellationTokenSource` semantics instead.
+- `BindingOperations.EnableCollectionSynchronization` is not needed: `TranscriptViewModel` already
+  marshals bus events through a `Dispatcher`, and the pause follows that pattern rather than
+  introducing a second one.
+
+**Open**
+
+- **The decision gate has not been run.** Task 91's counters exist and nothing has been backtested
+  against the frozen set. If detector fires do not correlate with runs that fail, the machinery
+  above them is not earning its place and the effort belongs in context priming instead. Everything
+  in 92–96 is off by default in the meantime.
+- **The measurement is confounded and says so.** `RunProgressSentry` intervenes on every run,
+  supervised or not, so `with-supervision` against `baseline` is supervisor+sentry against sentry.
+  Separating them needs a sentry-off arm, which does not exist yet.
+- **Compliance is measured by what the next step called**, which is the honest reading but a narrow
+  one: a run that complies three steps later is scored as a breach. Worth revisiting once there is
+  data rather than in the abstract.
+- **`BACKTRACK` and `ABORT` are unavailable**, as advisory v1 requires. `ABORT` is nearer than the
+  specification assumes - the loop already terminates itself through `StopVerdict` - and is mostly a
+  question of who may call it. `BACKTRACK` needs a checkpoint per verified iteration, which is
+  cheap and useful independently.
+- **Nothing has been run against a real supervisor endpoint.** Every test here is over a fake
+  client; the first live run is where the schema, the latency and the output ceiling meet a server.
+
+---
+
 ## 2026-08-26 — Three things the harness knew and never said
 
 **Shipped.** Workplan task 88, from the retrospective on run `60f02f2c`

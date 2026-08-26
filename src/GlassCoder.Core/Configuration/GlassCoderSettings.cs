@@ -4,6 +4,7 @@ using GlassCoder.Core.Diagnostics;
 using GlassCoder.Core.Metrics;
 using GlassCoder.Core.Orchestration;
 using GlassCoder.Core.Provenance;
+using GlassCoder.Core.Supervision;
 using GlassCoder.Core.Verification;
 using GlassCoder.Models.Configuration;
 using GlassCoder.Tools;
@@ -69,6 +70,9 @@ public sealed class GlassCoderSettings
     /// <summary>Critic panel (<c>GlassCoder:Critique</c>).</summary>
     public CritiqueOptions Critique { get; init; } = new();
 
+    /// <summary>Trajectory detector thresholds (<c>GlassCoder:Supervision</c>).</summary>
+    public SupervisionOptions Supervision { get; init; } = new();
+
     /// <summary>On-demand review of one file (<c>GlassCoder:FileReview</c>).</summary>
     public FileReviewOptions FileReview { get; init; } = new();
 
@@ -113,6 +117,7 @@ public sealed class GlassCoderSettings
             Git = Section<GitOptions>(configuration, GitOptions.SectionName),
             Retrieval = Section<RetrievalOptions>(configuration, RetrievalOptions.SectionName),
             Critique = Section<CritiqueOptions>(configuration, CritiqueOptions.SectionName),
+            Supervision = Section<SupervisionOptions>(configuration, SupervisionOptions.SectionName),
 
             // Both of these were missing, and a section this method does not read is a section
             // Save() then writes back as defaults - the file loses it. GlassCoder:Retrospective

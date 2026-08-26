@@ -1301,3 +1301,331 @@ prints the probe call that would drive it; and a run that reused a green suite e
 digest. Depends on tasks 67, 71 and 74.
 
 1370 tests green, +23.
+
+## 89. An injected sentence survives the compaction horizon
+
+- [x] **Estimated time:** 0.5d
+
+Found while specifying the supervisor (`docs/NewFeatures/glasscoder-supervisor-spec.md` §6.2) and not
+a supervisor feature: it is a defect in the shipped loop. `DigestCompactor.Compact` preserves the
+leading `System` messages and the first `User` message, and folds everything older than
+`KeepRecentTurns` into `Digest()` - which reads `FunctionCallContent`, their observations, and the
+last assistant text, and nothing else. **A `user`-role message carrying no tool call is dropped
+entirely.** That is every `RunProgressSentry` nudge, and the budget warning `IsRunningOutOfSteps`
+raises. The harness has been telling the model it is repeating itself and then quietly forgetting it
+said so, on any run long enough to compact - which is exactly the run where the telling-off mattered.
+Nothing measures it, because the transcript records that the nudge was emitted and the assembled
+context is not what the transcript shows.
+
+- [x] **A pinned message is marked, never inferred.** A heuristic - "keep user messages that look
+      like guidance" - is prose that detection keys on, which this repository forbids for the reason
+      `AdvisoryNotices` and the failure counter both key on a subject rather than a sentence. The
+      mark rides on the message itself (`ChatMessage.AdditionalProperties` is the candidate seam;
+      confirm the shape before designing around it), so the compactor asks a flag rather than
+      reading the text.
+- [x] **The same rule for every author.** The sentry's nudges pin on the terms a supervisor's
+      injection would. A pinned region only the newest organ may write is how the organ after it
+      rediscovers this defect.
+- [x] **Bounded, and the bound is declared.** A pin that never expires is a context leak with a
+      polite name: forty steps of pinned advisories would crowd out the work. Cap the pinned block,
+      drop oldest first, and say in the digest that a pin was dropped - the digest already declares
+      what it folded, and an undeclared drop is this same defect one layer up.
+- [x] **Deterministic, like the rest of the compactor.** No model call and no ordering that depends
+      on timing: a compactor that varied between runs would contaminate every ablation arm, which is
+      the argument `DigestCompactor` was written from.
+- [x] Tests: a nudge that survives a forced compaction and is still in the assembled context; a
+      pinned block over its cap dropping the oldest and saying so; a run that pinned nothing
+      assembling byte-for-byte what it assembled before; and the mark surviving a round trip through
+      the step record.
+
+Acceptance: a run driven past its compaction threshold still carries the sentry's stall nudge in the
+prompt it sends, and a run that was never nudged sends exactly what it sent before. Depends on task 12.
+
+1375 tests green, +5.
+
+## 90. The step ledger a trajectory judge is allowed to see
+
+- [x] **Estimated time:** 1d
+
+The supervisor answers one question - *is this run going anywhere* - and must never answer *is this
+code right*, which is the critic's. The spec argues that constraint well and then leaves it to the
+prompt. It cannot live there: the ledger's obvious contents are tool arguments carrying file paths
+and edit bodies, and results carrying compiler diagnostics, so a supervisor told not to talk about
+code would be reading nothing but code. The ClaudeContextGenerator failure - a reviewer blind to
+source hallucinating tool and API names while passing accuracy review - is what happens when the
+output space is not constrained by construction.
+
+- [x] **Built from `StepRecord`, which already exists.** `ITranscriptBus` publishes one per
+      iteration and a run is reconstructable from the JSONL alone (CLAUDE.md §9). The spec's "event
+      stream" is most of the way built; what is genuinely missing is a *pre-dispatch* event, and it
+      is needed only for task 92's arming deadline.
+- [x] **An allow-list of fields, never a deny-list.** A deny-list goes stale the first time a tool
+      is added, and the tool that leaks is the one nobody thought about. Name what goes in: tool
+      name, the repo-relative path where the tool has one, status, `OutcomeOk`, `ServedFromCache`,
+      duration, the rung a climb reached and whether it passed, and the step index.
+- [x] **A path is identity; a path's contents are not.** `FILE_CHURN` cannot be detected without
+      knowing which file, and knowing which file is not knowing what is in it. The line is drawn at
+      content, and it is drawn in the projection rather than in the prompt.
+- [x] **`OutcomeOk`, `ServedFromCache` and the run ledger travel with every row.** Task 88's whole
+      lesson: an `[ok]` carrying a hedge is where this harness loses information, and a supervisor
+      handed a reused verification as though it were a fresh one would read progress off a run
+      marking time - the mistake run `60f02f2c` made about itself.
+- [x] **Bounded, and the bound is declared.** The ledger is small-input by design; a run of eighty
+      steps must fold rather than truncate silently, on the compactor's own terms.
+- [x] Tests: a projection over a step that wrote a file carrying the path and not the content; a
+      reused verification arriving flagged; a tool added to the registry appearing with no field it
+      was not granted; and the fold declaring itself.
+
+Acceptance: the ledger for a run that edited three files and ran six tools contains every path, no
+line of source and no diagnostic text, and says which of its verifications were reused. Depends on
+tasks 11 and 88.
+
+1384 tests green, +9.
+
+## 91. Detectors, logging only - and the gate that decides the rest
+
+- [x] **Estimated time:** 1d
+
+The spec proposes five deterministic trajectory detectors. `RunProgressSentry` is already three of
+them: `REPEAT_CALL` is the per-step stall rule, `SAME_ERROR` is the failure counter keyed on tool and
+the first line of the error, and `FLAT_VERIFY` is `RedundantVerificationNudge` and
+`TestFailureNudge`. What the sentry does not do is *count* - it nudges once and forgets. So the
+question the spec calls its decision gate - do these conditions correlate with runs that actually
+fail - can be answered against logs already on disk, with no barrier, no model call and no channel.
+
+- [x] **Every existing rule gets a `TriggerId` and a count.** Naming them is the whole change to the
+      sentry: the rules stay exactly as they are, the deliberate per-step stall rule included - its
+      class header records that a per-call count was a false-positive generator, and that correction
+      must not be undone by a spec that did not know about it.
+- [x] **Two new ones, because the sentry does not have them.** `FILE_CHURN` - the same file edited
+      N times with the verification verdict unchanged between edits, which is distinct from
+      `PathReadNudge`'s repeated *reads*. And `BUDGET_BURN` - X% of the token budget consumed with no
+      green climb, which `IsRunningOutOfSteps` does not say: it counts steps remaining and knows
+      nothing about whether the tree has ever verified.
+- [x] **Thresholds are configuration, and the numbers in the spec are starting points.** Written down
+      as such, because a threshold that arrives as a constant is a threshold nobody ever tunes.
+- [x] **Nothing blocks and nothing calls a model.** The output is a per-run tally recorded beside the
+      run ledger, greppable across runs for the reason `StepCritiqueRecord.EvidenceUnchanged` is: a
+      question about many runs cannot be asked at all unless the fact is on disk.
+- [x] **The gate.** Run the frozen task set with the tally on and ask whether detector fires
+      correlate with the runs that failed. **If they do not, stop here.** Tasks 92 to 96 are not
+      written on spec, and this task is still worth having on its own for the two new detectors.
+- [x] Tests: each trigger firing on its own shape and not on its neighbour's; a tally on the run
+      record; thresholds read from configuration; and the sentry's nudging behaviour unchanged, which
+      is what makes this additive.
+
+Acceptance: a run that edited one file four times without moving the verification verdict records
+`FILE_CHURN ×1` on its run record and nudges exactly as it did before, and the frozen set produces a
+table of trigger fires against run outcomes. Depends on tasks 21, 22, 45 and 90.
+
+1397 tests green, +13.
+
+## 92. The barrier at the tool boundary, with nothing behind it yet
+
+- [x] **Estimated time:** 1d
+
+The pause on its own, before anything can deliberate in it. Built and measured empty, so that the
+first time a supervisor call is slow the thing being debugged is the call and not the machinery
+around it.
+
+- [x] **Armed on a predicate, never mid-tool.** A tool is interrupted by nothing: the worker finishes
+      its in-flight execution and writes the result into the ledger, then checks the barrier.
+      `AgentLoop` already awaits `ExecuteAsync(calls, budget, metrics, cancellationToken)` and
+      `ToolRegistry` already rethrows `OperationCanceledException` for a cancelled run, so this is a
+      seam at an existing await rather than surgery on the loop.
+- [x] **Revalidate before deliberating.** The same deterministic predicate re-runs against the
+      post-tool ledger; if the tool's own result cleared the condition, release. Zero tokens, and
+      both the pre- and post-tool states are logged - which is what turns "was that intervention
+      justified" into a question with an answer rather than a judgement call.
+- [x] **Three deadlines, because there are three ways to hang.** A barrier timeout for a
+      deliberation that never returns; an arming deadline so a stale armed barrier cannot fire three
+      iterations later against a ledger it no longer describes; and a token linked to run completion
+      for the worker that succeeded while the barrier was still armed.
+- [x] **The arming deadline is keyed to the tool, not to a constant.** The spec's five minutes
+      expires on legitimate work: `launch_app` allows 120s by its own cap and a cold `dotnet build`
+      over a solution exceeds it. Take the in-flight call's own timeout and add the barrier's.
+- [x] **Release-always is the governing rule.** A supervisor that can stall the worker indefinitely
+      is worse than no supervisor. Every path out terminates, and an expiry releases *without*
+      injection and logs a miss rather than waiting longer.
+- [x] **Mechanism.** `SemaphoreSlim.WaitAsync(timeout, cancellationToken)`, or a
+      `TaskCompletionSource` awaited through `WaitAsync(TimeSpan, CancellationToken)`. There is no
+      public `AsyncManualResetEvent` in the BCL - the spec's `[VERIFY]` is right, and it is right on
+      `net10.0` too. The event channel is bounded-with-drop: a bounded channel that blocked the
+      writer would let the supervisor backpressure the worker, which is not observation.
+- [x] Tests: a release on revalidation costing no wait; each of the three deadlines releasing and
+      logging its own reason; a barrier that never arms leaving step latency unchanged; and a
+      cancelled run not blocking on an armed barrier.
+
+Acceptance: with the barrier armed on every step and nothing behind it, a full run of the frozen set
+completes with no deadlock and no measurable latency cost, and every arm-and-release is logged with
+its pre- and post-tool predicate state. Depends on tasks 10 and 91.
+
+1409 tests green, +12.
+
+## 93. The supervisor is a role, and its answer is a closed set
+
+- [x] **Estimated time:** 1.5d
+
+- [x] **A role in `Models:Roles`, not a second client shape.** `ModelRoleOptions` already carries the
+      endpoint, the alias, the transport, the output cap, temperature, the timeout, constrained
+      decoding, the reasoning level and the per-million prices; `IChatClientFactory.GetClient(role)`
+      already hands out a cached client per role, and `CriticPanel` is the precedent. A parallel
+      `Supervisor:` block duplicating the client half would mean two validators, two cost tables and
+      two places to get the output cap wrong. `ModelRoles.Supervisor` joins Worker, Drafter and
+      Critic. Keyed DI is not needed and the spec's `[VERIFY]` on it can be closed.
+- [x] **What stays in a `Supervisor:` block is what is genuinely its own**: the detector thresholds,
+      the barrier deadlines, the refractory settings and the authority mode. An unset endpoint on the
+      role falls back to the critic's, so the cheap path - a second system prompt against weights
+      already served - is zero-config, and dedicated weights are a one-line change.
+- [x] **The verdict is a closed set through constrained decoding, not parse-and-retry.**
+      `ConstrainedDecodingOptions` is per role and already exists (task 6). A closed set cannot
+      hallucinate a tool name, is trivially loggable, and makes intervention quality measurable;
+      free-form advice appended to the worker's context is the version of this that fails quietly.
+- [x] **Three verdicts under advisory: `CONTINUE`, `REDIRECT`, `ENRICH_CONTEXT`.** `BACKTRACK` needs
+      a checkpoint per verified iteration and `ABORT` needs loop-termination authority - though the
+      loop already terminates itself on `RepeatedToolFailure` and `Stalled` through `StopVerdict`, so
+      `ABORT` is nearer than the spec assumes and is mostly a question of who may call it.
+- [x] **`REDIRECT` writes a forbidden-approach list to the pinned block; that is the mechanism.** The
+      `reason` string is advice, and advice is not a mechanism (§18a). If the only durable effect of
+      an intervention is a sentence the model may read, the feature is a nicer log line.
+- [x] **Refractory control, reconciled with what the sentry does.** The sentry suppresses per
+      *subject* - `_nudgedFailures`, `_nudgedPathReads` - rather than for K iterations. Pick one and
+      apply it to both, plus a global cap per run that stops supervising loudly rather than
+      continuing to detect in silence. A trigger that fires, injects, and fires again against an
+      unchanged ledger hash is a bug: log it at warning and suppress.
+- [x] **The output ceiling starts at 1024, not 256.** Reasoning tokens count against the output
+      budget, so a supervisor that thinks for several hundred tokens and then emits a forty-token
+      schema is truncated mid-schema and presents as a model-quality problem.
+      `AgentStopReason.OutputTruncated` and the cut-off accounting in `ReasoningInUse` already detect
+      that shape; reuse them rather than reading it as a schema violation.
+- [x] **The checkpoint is recorded, not the alias.** `StepRecord.ModelCheckpoint` exists separately
+      from `ModelId` precisely because an OpenAI-compatible server echoes back the alias it was asked
+      for, and a repointed alias would silently change what every supervisor-on/off comparison means.
+- [x] **Injected after the tool result as a separate `user` message.** The spec marks this
+      `[VERIFY]`; it is already answered empirically - every sentry nudge is exactly that, in
+      production, against the Qwen3 template. The open risk is the *second* message: the sentry and
+      the supervisor can both fire on one step, and two advisories back to back is a shape neither
+      was written for.
+- [x] Tests: the role resolving through the factory and falling back to the critic's endpoint; a
+      schema violation releasing without injection; a `REDIRECT` reaching the pinned block; the
+      refractory cap stopping supervision and saying so; the checkpoint on the record; and one step
+      that fires both organs producing one coherent turn.
+
+Acceptance: a run that repeats a failing edit four times is stopped at the tool boundary once,
+deliberated on inside the barrier timeout, and continues with a forbidden-approach list in its pinned
+block that is still there twenty steps later. Depends on tasks 6, 89, 90 and 92.
+
+1419 tests green, +10.
+
+## 94. Supervision is a box on the shell, and the record says which arm it was
+
+- [x] **Estimated time:** 0.5d
+
+The switch the operator actually reaches for, beside **Second opinion** and **Presentation** in the
+header, and read like the first of those rather than the second.
+
+- [x] **Read once, when Run is pressed.** Supervision changes what the run *does* - which models it
+      addresses, what reaches its context, how many steps it takes - so a box swapped mid-flight
+      would make one run two arms and its metrics unattributable. That is why `UseRemoteCritic` is
+      read into a local at the top of the run and why the comment above it says so; this one sits
+      beside it and follows it exactly.
+- [x] **Not live, unlike Presentation.** Presentation is the one header control that may be reached
+      for mid-run, because it changes the clock and the screen and nothing about what the run is.
+      Supervision is the opposite kind of switch, and two boxes side by side under different rules
+      are worth a tooltip each that says which is which.
+- [x] **On the request and on the run record, not in `IConfiguration`.** Everything in
+      `IConfiguration` is hashed into the provenance stamp, so a checkbox in it would relabel every
+      arm and make the runs either side incomparable - the measurement-destroyed-by-stagecraft
+      argument task 85 refused. The *settings* stay in configuration, because thresholds and
+      endpoints genuinely change what a run is and belong in the hash; the *on switch* is per-run,
+      travels on `AgentRunRequest` beside `CriticRole`, and is recorded on `RunRecord` for the reason
+      `CriticRole` is: two runs of one goal, one supervised, are two arms, and a transcript that
+      omits which one ran cannot say so.
+- [x] **Off at every start.** `UseRemoteCritic` is not remembered across restarts and this is not
+      either: a run silently supervised because of a box ticked last week is an arm nobody chose.
+      Presentation is remembered because a demonstration is a session; supervision is not, because an
+      experiment is a run.
+- [x] **Disabled, with a tooltip that says why, when no supervisor role is configured** - the
+      treatment `RemoteCriticAvailable` and `RemoteCriticTooltip` already give the second opinion. A
+      tickable box for a role that is not served is a control that fails at iteration one.
+- [x] **The model band names the supervisor when the box is ticked**, on the terms it already names
+      the remote critic: the band describes which models the run will address, and ticking the box
+      changes that.
+- [x] Tests: the box reaching the request and the run record; unticked at every start; disabled with
+      no role configured and the tooltip saying so; the band gaining a row when it is ticked; and the
+      value read at Run rather than at completion.
+
+Acceptance: ticking **Supervision** and pressing Run produces a run whose record says it was
+supervised and whose header band names the supervisor's checkpoint; leaving it unticked produces
+byte-for-byte the run it was before. Depends on tasks 25 and 93.
+
+1426 tests green, +7.
+
+## 95. The transcript says who spoke, and shows the pause
+
+- [x] **Estimated time:** 0.5d
+
+- [x] **The source is the role the record already carries.** `StepRecord.Role` is worker, critic or
+      human, and `RetrospectiveTranscript` already excludes human from "the models that produced this
+      run". A parallel `TranscriptSource` enum would be a second vocabulary for one fact. A
+      supervisor intervention is recorded the way `StepCritiqueRecord` is - inside the step it
+      judged, because it is not a step of its own.
+- [x] **Colour is not the only carrier of meaning.** Green already means a passing build in that
+      pane and an intervention is not a success; a distinct hue plus a text label, because you will
+      want to filter by source, export supervisor-only traces and count interventions, and none of
+      that works if the colour is the semantics.
+- [x] **Show the pause.** A worker blocked at the barrier with nothing on screen is an application
+      that looks hung, and the first slow supervisor call would send somebody to debug the wrong
+      subsystem entirely.
+- [x] **Dispatcher marshalling, as the pane already does.** `TranscriptViewModel` takes a
+      `Dispatcher` and marshals `StepRecorded` through it; the spec's `[VERIFY]` on
+      `EnableCollectionSynchronization` closes by following the pattern that is there rather than
+      introducing a second one.
+- [x] Tests: an intervention rendering with its trigger and verdict; the pause appearing and
+      clearing; the source surviving a round trip through the log; and the pane unchanged for a run
+      that was never supervised.
+
+Acceptance: a supervised run shows each intervention attributed to the supervisor with its trigger
+named, and shows a visible waiting state for as long as the worker is at the barrier. Depends on
+tasks 26 and 93.
+
+1435 tests green, +9.
+
+## 96. Replay, and the metric that decides the feature
+
+- [x] **Estimated time:** 1d
+
+- [x] **Regret is the number: the share of interventions that fired on runs which would have
+      succeeded anyway.** A supervisor with good precision on genuinely stuck runs and poor precision
+      overall makes the system worse while looking busy in the transcript - which is exactly what a
+      pane full of green interventions would hide.
+- [x] **Hold the sentry constant, or the arm means nothing.** `RunProgressSentry` already intervenes,
+      so supervisor-on against supervisor-off is supervisor+sentry against sentry. Say so in the arm
+      definition, and consider a sentry-off arm to separate the two - task 91's counters are what
+      make that answerable.
+- [x] **Replay re-injects the recorded text at the recorded iteration indices**, so a worker
+      regression can be tested against a fixed supervisor trace. Without it, supervisor-on results
+      are not comparable across builds: barrier timing depends on latency, so the on/off delta
+      acquires a noise band that may exceed the effect being measured. This is the problem task 56's
+      Record/Replay cache solves for retrieval; build the mechanism once.
+- [x] **The measurement scaffolding already exists.** `RunMetrics` records pass@1, tokens-to-solve,
+      steps and tool-call validity per run, and the Lab's ablation runner already compares arms. What
+      is added is the intervention record: run, iteration, trigger, both predicate states, whether it
+      survived revalidation, whether the call timed out, the verdict, the injection's token cost,
+      whether the next worker action complied, and the run's final outcome.
+- [x] **An honest early stop is a win, and must be counted as one.** Converting "spun until the
+      budget died" into a run that stops and says what is wrong is worth having even when it is not a
+      pass - but only if the metric records it as distinct from both a pass and a budget exhaustion.
+- [x] **Compliance is a first-class metric**, because the two available verdicts are the two the
+      worker may ignore. Sustained low compliance is not a prompt to rewrite; it is the trigger for
+      escalation, and the order is `ENRICH_CONTEXT`, then `BACKTRACK` behind a per-iteration
+      checkpoint, then `ABORT`.
+- [x] Tests: two identical replayed runs producing identical traces; the intervention record round
+      tripping; regret computed over a scripted set of known outcomes; and an early honest stop
+      recorded as neither a pass nor a budget exhaustion.
+
+Acceptance: the frozen task set runs supervised and unsupervised with the sentry held constant and
+produces pass@1, tokens-to-solve, budget-exhaustion share, compliance and regret for both - and a
+replayed supervised run reproduces its trace exactly. Depends on tasks 20, 21, 22, 56 and 93.
+
+1444 tests green, +9.

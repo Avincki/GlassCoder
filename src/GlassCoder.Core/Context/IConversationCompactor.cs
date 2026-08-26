@@ -19,9 +19,11 @@ public interface IConversationCompactor
 {
     /// <summary>
     /// Compacts <paramref name="messages"/> to fit <paramref name="tokenBudget"/>, preserving
-    /// the system prompt and the original goal.
+    /// the system prompt, the original goal, and up to <paramref name="maxPinned"/> of the
+    /// messages marked by <see cref="PinnedMessage"/>.
     /// </summary>
-    CompactionResult Compact(IReadOnlyList<ChatMessage> messages, int tokenBudget, int keepRecentTurns);
+    CompactionResult Compact(
+        IReadOnlyList<ChatMessage> messages, int tokenBudget, int keepRecentTurns, int maxPinned = 8);
 }
 
 /// <summary>
@@ -42,7 +44,8 @@ public sealed class DigestCompactor : IConversationCompactor
     public DigestCompactor(ITokenEstimator estimator) => _estimator = estimator;
 
     /// <inheritdoc />
-    public CompactionResult Compact(IReadOnlyList<ChatMessage> messages, int tokenBudget, int keepRecentTurns)
+    public CompactionResult Compact(
+        IReadOnlyList<ChatMessage> messages, int tokenBudget, int keepRecentTurns, int maxPinned = 8)
     {
         ArgumentNullException.ThrowIfNull(messages);
 
@@ -78,13 +81,41 @@ public sealed class DigestCompactor : IConversationCompactor
         }
 
         IReadOnlyList<ChatMessage> summarised = [.. messages.Skip(preservedCount).Take(summariseCount)];
-        List<ChatMessage> window = [.. preserved, new ChatMessage(ChatRole.User, Digest(summarised))];
+
+        // What the fold is not allowed to take with it (workplan task 89). Lifted out of the
+        // summarised slice rather than left in it, because the digest reads tool calls and their
+        // observations - a user-role message carrying neither vanishes without trace, which is what
+        // was happening to every nudge the sentry has ever written.
+        //
+        // Only from the slice being folded: a pin inside the recent window is already there
+        // verbatim, and re-appending it would say the same thing twice in one prompt.
+        List<ChatMessage> pinned = [.. summarised.Where(PinnedMessage.IsPinned)];
+        int droppedPins = Math.Max(0, pinned.Count - Math.Max(0, maxPinned));
+        if (droppedPins > 0)
+        {
+            // Newest kept, oldest dropped: the run's most recent advice is the advice about where
+            // it now is.
+            pinned = [.. pinned.Skip(droppedPins)];
+        }
+
+        List<ChatMessage> window =
+            [.. preserved, new ChatMessage(ChatRole.User, Digest(summarised, droppedPins))];
+
+        // After the digest and before the recent turns: the digest is what happened, the pins are
+        // what the model was told about it, and both belong behind the exchange it is answering.
+        window.AddRange(pinned);
         window.AddRange(messages.Skip(preservedCount + summariseCount));
 
         return new CompactionResult(window, Compacted: true, TurnsSummarised: summariseCount);
     }
 
-    private static string Digest(IReadOnlyList<ChatMessage> messages)
+    /// <param name="messages">The slice being folded away.</param>
+    /// <param name="droppedPins">
+    /// Pinned notes the cap would not carry. Declared rather than silently lost - the digest
+    /// already says how many messages it folded, and an undeclared drop is workplan task 89's own
+    /// defect one layer up.
+    /// </param>
+    private static string Digest(IReadOnlyList<ChatMessage> messages, int droppedPins = 0)
     {
         CultureInfo culture = CultureInfo.InvariantCulture;
         StringBuilder digest = new();
@@ -158,6 +189,14 @@ public sealed class DigestCompactor : IConversationCompactor
         if (!string.IsNullOrWhiteSpace(lastAssistantText))
         {
             digest.AppendLine(culture, $"Your last reasoning before this summary: {Shorten(lastAssistantText, 600)}");
+        }
+
+        if (droppedPins > 0)
+        {
+            digest.AppendLine(string.Create(
+                culture,
+                $"[{droppedPins} earlier note{(droppedPins == 1 ? " was" : "s were")} dropped to stay within the " +
+                $"pinned budget. The most recent ones follow this summary.]"));
         }
 
         return digest.ToString();

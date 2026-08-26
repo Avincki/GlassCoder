@@ -52,6 +52,17 @@ public sealed class StepRowViewModel
                 : $"harness.verify→{verification.FailedRung ?? verification.HighestRungReached}");
         }
 
+        // A supervisor calls no tool, so without this it is an actor the transcript cannot show -
+        // exactly the gap the critic row above fills. Named by its own role, so the column can be
+        // filtered and a supervisor-only trace exported.
+        if (record.Supervision is { } supervision)
+        {
+            IsSupervised = supervision.Verdict is not null;
+            entries.Add(supervision.Verdict is { } verdict
+                ? $"supervisor.{verdict.ToLowerInvariant()} on {supervision.TriggerId}"
+                : $"supervisor.released {supervision.Release} on {supervision.TriggerId}");
+        }
+
         _tools = entries.Count == 0 ? "-" : string.Join(", ", entries);
 
         // A failed climb or a refuting panel colours the row, so the transcript can be scanned
@@ -132,6 +143,19 @@ public sealed class StepRowViewModel
 
     /// <summary>info, warning or error - what the severity filter matches on.</summary>
     public string Severity { get; }
+
+    /// <summary>
+    /// Whether a supervisor spoke on this step (workplan task 95).
+    /// <para>
+    /// A flag of its own rather than a severity, on the terms <see cref="IsRetrieval"/> already
+    /// uses: an intervention is a fact about the step, not a complaint about it, so it must not
+    /// move the severity filter. And a distinct colour rather than green, because green already
+    /// means a passing build in this pane and an intervention is not a success - the row also
+    /// carries the word in its actor column, because colour on its own is a weak channel and the
+    /// pane is meant to be filterable and exportable by actor.
+    /// </para>
+    /// </summary>
+    public bool IsSupervised { get; }
 
     /// <summary>
     /// Whether this step called a retrieval tool - the one thing in a transcript that reached a

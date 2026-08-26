@@ -87,7 +87,8 @@ public sealed class ContextAssembler : IContextAssembler
             return new AssembledContext(history, tokens, Compacted: false, TurnsSummarised: 0);
         }
 
-        CompactionResult compaction = _compactor.Compact(history, budget, _options.KeepRecentTurns);
+        CompactionResult compaction =
+            _compactor.Compact(history, budget, _options.KeepRecentTurns, _options.MaxPinnedMessages);
         int compactedTokens = _estimator.Estimate(compaction.Messages);
 
         if (compaction.Compacted)

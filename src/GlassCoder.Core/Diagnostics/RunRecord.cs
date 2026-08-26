@@ -30,6 +30,13 @@ public sealed record RunRecord
     public string? CriticRole { get; init; }
 
     /// <summary>
+    /// Whether this run was supervised (workplan task 94). Recorded for the reason
+    /// <see cref="CriticRole"/> is: two runs of one goal, one supervised and one not, are two arms,
+    /// and a transcript that omits which one ran cannot say so.
+    /// </summary>
+    public bool Supervised { get; init; }
+
+    /// <summary>
     /// The reasoning level the worker role was asked at, by name, and - in
     /// <see cref="ReasoningRequest"/> - the words it was said in on the wire (HISTORY 2026-08-23).
     /// On the run record as well as on every step, so the transcript file says it where a reader
@@ -77,6 +84,19 @@ public sealed record RunRecord
     /// </para>
     /// </summary>
     public string? Ledger { get; init; }
+
+    /// <summary>
+    /// The trajectory conditions the harness recognised in this run, by name, with how many times
+    /// each was recognised (workplan task 91). Null when it recognised none.
+    /// <para>
+    /// Recorded and not acted on, which is the whole point. Three of these rules have nudged the
+    /// model for months and none has ever been counted, so "do these conditions predict a run that
+    /// fails" has never been a question anybody could answer from the logs. It is now, and the
+    /// answer decides whether the machinery above them is worth building. See
+    /// <see cref="Supervision.SupervisionTrigger"/>.
+    /// </para>
+    /// </summary>
+    public IReadOnlyDictionary<string, int>? Triggers { get; init; }
 
     /// <summary>Prompt tokens across the run.</summary>
     public required long InputTokens { get; init; }

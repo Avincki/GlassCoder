@@ -259,12 +259,76 @@ public sealed class RetrospectiveSessionTests
         digest.ShouldNotContain("What it executed");
     }
 
+    /// <summary>
+    /// A supervised run says so, and says what the supervisor did (workplan tasks 94 and 95).
+    /// <para>
+    /// A supervised run and an unsupervised one are two arms, and a reviewer comparing two runs of
+    /// one goal has to be told which is which before attributing a difference to anything else.
+    /// A digest that showed the interventions' effects but not the interventions would be the
+    /// [ModelFacing] defect one layer up.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void A_supervised_run_says_so_and_says_what_the_supervisor_did()
+    {
+        string digest = RetrospectiveTranscript.Render(
+            [
+                Step("run-1", 0, "edited the converter") with
+                {
+                    Supervision = new StepSupervisionRecord(
+                        "SAME_ERROR", "Deliberated", 940, ["SAME_ERROR"], ["SAME_ERROR"])
+                    {
+                        Verdict = "Redirect",
+                        Reason = "That edit has been made three times without the verdict moving.",
+                        Forbid = ["src/Converter.cs"],
+                    },
+                },
+            ],
+            Request("run-1"),
+            runs: [Run("run-1", supervised: true)]);
+
+        digest.ShouldContain("This run was supervised");
+        digest.ShouldContain("- supervision: SAME_ERROR → Redirect after 940 ms");
+        digest.ShouldContain("without the verdict moving");
+        digest.ShouldContain("[forbidden: src/Converter.cs]");
+    }
+
+    [Fact]
+    public void A_pause_that_cost_nothing_is_in_the_digest_too()
+    {
+        // The cheap half is most of the design, and a digest that showed only the interventions
+        // would let a reviewer conclude the barrier fires on everything it arms on.
+        string digest = RetrospectiveTranscript.Render(
+            [
+                Step("run-1", 0, "read a file") with
+                {
+                    Supervision = new StepSupervisionRecord(
+                        "SAME_ERROR", "ClearedOnRevalidation", 2, ["SAME_ERROR"], []),
+                },
+            ],
+            Request("run-1"),
+            runs: [Run("run-1", supervised: true)]);
+
+        digest.ShouldContain("released as ClearedOnRevalidation");
+        digest.ShouldContain("nothing asked");
+    }
+
+    [Fact]
+    public void An_unsupervised_run_says_nothing_about_supervision()
+    {
+        string digest = RetrospectiveTranscript.Render(
+            [Step("run-1", 0, "read a file")], Request("run-1"), runs: [Run("run-1")]);
+
+        digest.ShouldNotContain("supervis");
+    }
+
     private static RunRecord Run(
         string runId,
         string? goal = null,
         string stopReason = "Completed",
         int steps = 4,
-        string? ledger = null) =>
+        string? ledger = null,
+        bool supervised = false) =>
         new()
         {
             RunId = runId,
@@ -283,5 +347,6 @@ public sealed class RetrospectiveSessionTests
             ToolCallsTotal = 4,
             ToolCallsValid = 4,
             Ledger = ledger,
+            Supervised = supervised,
         };
 }

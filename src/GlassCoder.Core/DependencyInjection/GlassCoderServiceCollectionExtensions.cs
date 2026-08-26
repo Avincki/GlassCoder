@@ -5,6 +5,7 @@ using GlassCoder.Core.Diagnostics;
 using GlassCoder.Core.Metrics;
 using GlassCoder.Core.Orchestration;
 using GlassCoder.Core.Provenance;
+using GlassCoder.Core.Supervision;
 using GlassCoder.Core.Verification;
 using GlassCoder.Models.Configuration;
 using GlassCoder.Models.DependencyInjection;
@@ -53,6 +54,35 @@ public static class GlassCoderServiceCollectionExtensions
 
         services.AddOptions<ContextOptions>()
             .Bind(configuration.GetSection(ContextOptions.SectionName));
+
+        services.AddOptions<SupervisionOptions>()
+            .Bind(configuration.GetSection(SupervisionOptions.SectionName));
+
+        // A supervisor with no endpoint of its own answers from the critic's (workplan task 93).
+        // The job is small-input, small-output and bursty, so the cheap arrangement is a second
+        // system prompt against weights already served - and defaulting this way makes the cheap
+        // arrangement zero-config while moving to dedicated weights stays one line. Before the
+        // Required validator runs, so a blank endpoint is filled rather than fatal.
+        services.PostConfigure<ModelsOptions>(models =>
+        {
+            if (models.Roles.TryGetValue(GlassCoder.Models.ModelRoles.Supervisor, out ModelRoleOptions? supervisor) &&
+                supervisor is not null &&
+                string.IsNullOrWhiteSpace(supervisor.Endpoint) &&
+                models.Roles.TryGetValue(GlassCoder.Models.ModelRoles.Critic, out ModelRoleOptions? critic) &&
+                critic is not null)
+            {
+                supervisor.Endpoint = critic.Endpoint;
+                supervisor.Transport = critic.Transport;
+                supervisor.RequiresApiKey = critic.RequiresApiKey;
+                supervisor.ApiKey ??= critic.ApiKey;
+                supervisor.ApiKeyEnvironmentVariable ??= critic.ApiKeyEnvironmentVariable;
+
+                if (string.IsNullOrWhiteSpace(supervisor.ModelAlias))
+                {
+                    supervisor.ModelAlias = critic.ModelAlias;
+                }
+            }
+        });
 
         services.AddOptions<LoggingOptions>()
             .Bind(configuration.GetSection(LoggingOptions.SectionName));
@@ -110,6 +140,10 @@ public static class GlassCoderServiceCollectionExtensions
         services.TryAddSingleton<IRetrospectiveReviewer, ClaudeCodeRetrospectiveReviewer>();
         services.TryAddSingleton<IRetrospectiveWriter, RetrospectiveWriter>();
         services.TryAddSingleton<IProvenanceStamper, ProvenanceStamper>();
+        services.TryAddSingleton<ISupervisor, ModelSupervisor>();
+
+        // Shared, so the shell can show the pause the loop is holding (workplan task 95).
+        services.TryAddSingleton<SupervisionPresence>();
         services.TryAddSingleton<Func<IAgentLoop>>(provider => provider.GetRequiredService<IAgentLoop>);
         services.TryAddSingleton<IOrchestrator, Orchestrator>();
         services.TryAddTransient<IAgentLoop, AgentLoop>();

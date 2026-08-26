@@ -66,6 +66,16 @@
             <DataTrigger Binding="{Binding IsRetrieval}" Value="True">
               <Setter Property="Foreground" Value="#1565C0" />
             </DataTrigger>
+            <!--
+              Purple, and never green: green already means a passing build in this pane and a
+              supervisor's intervention is not a success. Severity still wins over it below, for
+              the reason it wins over retrieval - a step that errored is an error first. The word
+              is in the actor column as well, because colour alone is a weak channel and this pane
+              is meant to be filtered and exported by actor.
+            -->
+            <DataTrigger Binding="{Binding IsSupervised}" Value="True">
+              <Setter Property="Foreground" Value="#6A1B9A" />
+            </DataTrigger>
             <DataTrigger Binding="{Binding Severity}" Value="error">
               <Setter Property="Foreground" Value="#B00020" />
             </DataTrigger>

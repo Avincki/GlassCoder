@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using GlassCoder.Core.Agent;
 using GlassCoder.Core.Diagnostics;
+using GlassCoder.Core.Supervision;
 using GlassCoder.Models.Configuration;
 using GlassCoder.TestSupport;
 using GlassCoder.Tools;
@@ -212,7 +213,7 @@ public sealed class AgentLoopTests
         using CancellationTokenSource cancellation = new();
         await cancellation.CancelAsync();
 
-        AgentRunResult result = await harness.RunAsync(cancellation.Token);
+        AgentRunResult result = await harness.RunAsync(cancellationToken: cancellation.Token);
 
         result.StopReason.ShouldBe(AgentStopReason.Cancelled);
         result.Steps.ShouldBe(0);
@@ -456,6 +457,63 @@ public sealed class AgentLoopTests
             .Ledger.ShouldBe("2 test executions (1 served from cache, 1 new)");
     }
 
+    /// <summary>
+    /// What the harness recognised on the way past, on the record (workplan task 91).
+    /// <para>
+    /// Recorded and nothing else. Three of the sentry's rules have nudged the model for months
+    /// without ever being counted, so whether they predict a run that fails has never been a
+    /// question anybody could answer from the logs.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task The_run_records_which_conditions_the_harness_recognised()
+    {
+        Harness harness = new(
+            FakeChatClient.ToolCall("fails"),
+            FakeChatClient.ToolCall("fails"),
+            FakeChatClient.ToolCall("fails"),
+            FakeChatClient.Text("I cannot get past that."));
+
+        AgentRunResult result = await harness.RunAsync();
+
+        result.Triggers.ShouldNotBeNull()[SupervisionTrigger.SameError].ShouldBe(1);
+        harness.StepLogger.Run.ShouldNotBeNull().Triggers.ShouldNotBeNull()
+            .ShouldContainKey(SupervisionTrigger.SameError);
+    }
+
+    /// <summary>
+    /// Which arm the run was, on the record (workplan task 94). Two runs of one goal, one
+    /// supervised and one not, are two arms, and a transcript that omits which one ran cannot say
+    /// so - the reason <c>CriticRole</c> is recorded beside it.
+    /// </summary>
+    [Fact]
+    public async Task The_record_says_whether_the_run_was_supervised()
+    {
+        Harness harness = new(FakeChatClient.Text("Done."));
+
+        await harness.RunAsync(supervised: true);
+        harness.StepLogger.Run.ShouldNotBeNull().Supervised.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task An_ordinary_run_is_not_supervised()
+    {
+        Harness harness = new(FakeChatClient.Text("Done."));
+
+        await harness.RunAsync();
+        harness.StepLogger.Run.ShouldNotBeNull().Supervised.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task A_run_that_recognised_nothing_records_nothing()
+    {
+        Harness harness = new(FakeChatClient.ToolCall("echo"), FakeChatClient.Text("Done."));
+
+        AgentRunResult result = await harness.RunAsync();
+
+        result.Triggers.ShouldBeNull();
+    }
+
     [Fact]
     public async Task A_run_that_executed_none_of_it_declares_nothing()
     {
@@ -493,7 +551,7 @@ public sealed class AgentLoopTests
         public ModelRoleOptions RoleOptions { get; init; } =
             new() { Endpoint = "http://localhost/v1", ModelAlias = "worker" };
 
-        public Task<AgentRunResult> RunAsync(CancellationToken cancellationToken = default)
+        public Task<AgentRunResult> RunAsync(bool supervised = false, CancellationToken cancellationToken = default)
         {
             AgentLoop loop = new(
                 new FakeChatClientFactory(Client, RoleOptions),
@@ -505,7 +563,7 @@ public sealed class AgentLoopTests
                 timeProvider: TimeProvider);
 
             return loop.RunAsync(
-                new AgentRunRequest { TaskId = "task-1", Goal = "Do the thing." },
+                new AgentRunRequest { TaskId = "task-1", Goal = "Do the thing.", Supervised = supervised },
                 cancellationToken);
         }
     }

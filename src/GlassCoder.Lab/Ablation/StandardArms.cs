@@ -1,5 +1,6 @@
 using GlassCoder.Core.Context;
 using GlassCoder.Core.Orchestration;
+using GlassCoder.Core.Supervision;
 using GlassCoder.Core.Verification;
 using GlassCoder.Models.Configuration;
 using GlassCoder.Tools.Execution;
@@ -68,6 +69,27 @@ public static class StandardArms
         "with-orchestration",
         "Sub-agent orchestration enabled. Watch steps/tokens-to-solve and wall-clock.",
         Lever($"{OrchestrationOptions.SectionName}:Enabled", "true"));
+
+    /// <summary>
+    /// Capability lever: does watching the trajectory earn its interruptions? (Workplan task 96.)
+    /// <para>
+    /// Read against the unsupervised baseline on pass@1, tokens-to-solve and the share of runs that
+    /// end in budget exhaustion - and read with <c>SupervisionInterventions</c> beside them, because
+    /// a supervisor with good precision on genuinely stuck runs and poor precision overall makes the
+    /// system worse while looking busy in the transcript.
+    /// </para>
+    /// <para>
+    /// <strong>The confound has to be stated.</strong> <c>RunProgressSentry</c> already intervenes
+    /// on every run, supervised or not, so this arm against the baseline is supervisor+sentry
+    /// against sentry. Separating the two needs a sentry-off arm; what task 91's counters give is
+    /// the ability to ask the question at all.
+    /// </para>
+    /// </summary>
+    public static AblationArm WithSupervision { get; } = new(
+        "with-supervision",
+        "Trajectory supervision armed on every run. Watch pass@1, tokens-to-solve, budget " +
+        "exhaustion and interventions - and read it as supervisor+sentry, not supervisor alone.",
+        Lever($"{SupervisionOptions.SectionName}:Enabled", "true"));
 
     /// <summary>Capability lever: does a shell change outcomes the typed tools cannot reach?</summary>
     public static AblationArm WithBash { get; } = new(
@@ -193,6 +215,11 @@ public static class StandardArms
             [$"{CritiqueOptions.SectionName}:Enabled"] = "false",
             [$"{OrchestrationOptions.SectionName}:Enabled"] = "false",
             [$"{SandboxOptions.SectionName}:EnableBashTool"] = "false",
+
+            // Named for the reason the retrieval levers below are: an operator who left
+            // supervision on to try it would have made every arm silently a supervised arm, and
+            // the comparison would measure nothing while looking exactly as it always does.
+            [$"{SupervisionOptions.SectionName}:Enabled"] = "false",
             [$"{RetrievalOptions.SectionName}:Enabled"] = "false",
             [$"{RetrievalOptions.SectionName}:Learn:Enabled"] = "false",
             [$"{RetrievalOptions.SectionName}:GitHub:Enabled"] = "false",
@@ -287,6 +314,21 @@ public static class StandardArms
     ];
 
     /// <summary>
+    /// The pair task 96 asks for: unsupervised against supervised, and nothing else moved.
+    /// <para>
+    /// A pair rather than a row in the capability grid, because the combination arm above is the
+    /// task 38 grid and reading a new lever into it would change what that row has always meant.
+    /// And a pair is what the question needs: pass@1, tokens-to-solve, the share of runs that end
+    /// in budget exhaustion, and the interventions beside them.
+    /// </para>
+    /// <para>
+    /// Both arms still carry <c>RunProgressSentry</c>, so this is supervisor+sentry against sentry
+    /// and any conclusion has to say so.
+    /// </para>
+    /// </summary>
+    public static IReadOnlyList<AblationArm> Supervision { get; } = [Baseline, WithSupervision];
+
+    /// <summary>
     /// The retrieval grid: baseline, each server alone, then both. Runnable today and not yet
     /// worth reading - every suite fixture is self-contained, so a perfect retrieval tool scores
     /// exactly the same as none at all until task 60 writes one that asks a question the
@@ -335,6 +377,7 @@ public static class StandardArms
         WithCritique,
         WithOrchestration,
         WithBash,
+        WithSupervision,
         AllCapabilities,
         ReasoningOff,
         ReasoningLow,
@@ -345,7 +388,7 @@ public static class StandardArms
 
     /// <summary>
     /// Resolves an arm selection: a set name (<c>default</c>, <c>capabilities</c>,
-    /// <c>retrieval</c> or <c>reasoning</c>) or
+    /// <c>retrieval</c>, <c>reasoning</c> or <c>supervision</c>) or
     /// comma-separated arm names, deduplicated in the order given. Null or blank selects
     /// <see cref="Default"/>.
     /// </summary>
@@ -373,6 +416,11 @@ public static class StandardArms
         if (selection.Equals("reasoning", StringComparison.OrdinalIgnoreCase))
         {
             return Reasoning;
+        }
+
+        if (selection.Equals("supervision", StringComparison.OrdinalIgnoreCase))
+        {
+            return Supervision;
         }
 
         List<AblationArm> arms = [];

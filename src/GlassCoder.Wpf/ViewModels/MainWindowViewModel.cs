@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 using GlassCoder.Core.Agent;
+using GlassCoder.Core.Supervision;
 using GlassCoder.Core.Verification;
 using GlassCoder.Models;
 using GlassCoder.Models.Configuration;
@@ -47,6 +48,8 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly AgentOptions _agent;
     private readonly IUiStateStore? _uiState;
     private readonly PresentationMode? _presentation;
+    private readonly ISupervisor? _supervisor;
+    private readonly SupervisionPresence? _presence;
     private bool _describingModels;
     private string _modelsCheckedAt = string.Empty;
     private object? _currentView;
@@ -57,6 +60,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private bool _isRunning;
     private bool _useRemoteCritic;
     private bool _presenting;
+    private bool _supervising;
     private RunReview? _review;
     private string? _reviewedGoal;
     private int _reviewedAttempt;
@@ -83,7 +87,9 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         IOptions<AgentOptions> agent,
         IUiStateStore? uiState = null,
         LimitExtensionGate? limitGate = null,
-        PresentationMode? presentation = null)
+        PresentationMode? presentation = null,
+        ISupervisor? supervisor = null,
+        SupervisionPresence? presence = null)
     {
         ArgumentNullException.ThrowIfNull(critique);
         ArgumentNullException.ThrowIfNull(models);
@@ -100,6 +106,15 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         _agent = agent.Value;
         _uiState = uiState;
         _presentation = presentation;
+        _supervisor = supervisor;
+        _presence = presence;
+
+        // The loop holds the barrier on a background thread; the header shows it on the UI thread.
+        if (_presence is not null)
+        {
+            _presence.Changed += OnSupervisionChanged;
+        }
+
         _dispatcher = Dispatcher.CurrentDispatcher;
 
         // The loop pauses on this question from a background thread; the banner answers it
@@ -393,6 +408,77 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
                 : $"The '{_critique.RemoteRole}' critic cannot be reached: critique is switched off, " +
                   "or the role is missing its API key. Both are fixed in Settings.";
 
+    /// <summary>
+    /// Whether this run is supervised (workplan task 94).
+    /// <para>
+    /// Read once, when Run is pressed, exactly as <see cref="UseRemoteCritic"/> is and for the same
+    /// reason: supervision changes what the run <em>does</em>, so a box swapped mid-flight would
+    /// make one run two arms and its metrics unattributable. It sits beside Presentation, which is
+    /// the opposite kind of switch - that one is live because it changes the clock and the screen
+    /// and nothing about what the run is.
+    /// </para>
+    /// <para>
+    /// Not remembered across restarts, on the second opinion's terms rather than Presentation's: a
+    /// demonstration is a session, and an experiment is a run. A run silently supervised because of
+    /// a box ticked last week is an arm nobody chose.
+    /// </para>
+    /// </summary>
+    public bool Supervising
+    {
+        get => _supervising;
+        set
+        {
+            if (SetProperty(ref _supervising, value))
+            {
+                // Ticking it changes which models the run will address, so it changes what the
+                // header band is describing.
+                _ = DescribeModelsAsync();
+            }
+        }
+    }
+
+    /// <summary>Whether supervision can be offered at all.</summary>
+    public bool SupervisionAvailable => _supervisor?.Enabled == true;
+
+    /// <summary>
+    /// Whether the worker is held at the barrier right now (workplan task 95).
+    /// <para>
+    /// A run blocked with nothing on screen is an application that looks hung, and the first slow
+    /// deliberation would send somebody to debug the wrong subsystem entirely.
+    /// </para>
+    /// </summary>
+    public bool SupervisionWaiting => _presence?.Waiting == true;
+
+    /// <summary>What the pause is on, for the line that shows it.</summary>
+    public string SupervisionWaitingText =>
+        _presence?.Trigger is { } trigger
+            ? $"Waiting on the supervisor · {trigger}"
+            : string.Empty;
+
+    /// <summary>
+    /// The barrier opened or closed. Arrives on whatever thread the loop is on, so it is marshalled
+    /// here rather than at the call site - the pattern the transcript pane already follows for
+    /// <c>StepRecorded</c>, and the reason this shell holds a dispatcher at all.
+    /// </summary>
+    private void OnSupervisionChanged(object? sender, EventArgs e) =>
+        _dispatcher.BeginInvoke(() =>
+        {
+            OnPropertyChanged(nameof(SupervisionWaiting));
+            OnPropertyChanged(nameof(SupervisionWaitingText));
+        });
+
+    /// <summary>
+    /// Why the box is on or off. A disabled control that does not say why is a bug report waiting
+    /// to happen.
+    /// </summary>
+    public string SupervisionTooltip =>
+        SupervisionAvailable
+            ? "Watch this run for loops and dead ends, and interrupt it at a tool boundary when it " +
+              "finds one. Chosen before the run and recorded in the transcript, because a " +
+              "supervised run and an unsupervised one are two arms."
+            : $"No supervisor is configured. Add a '{ModelRoles.Supervisor}' role under Models:Roles; " +
+              "leaving its endpoint blank points it at the critic's.";
+
     /// <summary>The second opinion on the last run, when there is one.</summary>
     public RunReview? Review
     {
@@ -621,6 +707,11 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     {
         Workspace.RetrospectiveOpened -= OnRetrospectiveOpened;
 
+        if (_presence is not null)
+        {
+            _presence.Changed -= OnSupervisionChanged;
+        }
+
         // The retrospective watches the transcript bus for finished runs, which outlives it.
         Retrospective.Dispose();
 
@@ -692,6 +783,13 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         if (UseRemoteCritic)
         {
             Add(_critique.RemoteRole);
+        }
+
+        // The band describes which models the run will address, so ticking Supervision changes
+        // what it is describing (workplan task 94).
+        if (Supervising && SupervisionAvailable)
+        {
+            Add(ModelRoles.Supervisor);
         }
 
         return roster;
@@ -783,8 +881,9 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         // id: what attempt two changed is not what attempt one changed.
         Workspace.BeginRun();
 
-        // Read once, here: from this point the run is one arm, whatever the checkbox does next.
+        // Read once, here: from this point the run is one arm, whatever the checkboxes do next.
         string? criticRole = UseRemoteCritic ? _critique.RemoteRole : null;
+        bool supervised = Supervising && SupervisionAvailable;
 
         _cancellation = new CancellationTokenSource();
         try
@@ -795,6 +894,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
                     TaskId = "desktop",
                     Goal = goal,
                     CriticRole = criticRole,
+                    Supervised = supervised,
                     Attempt = attempt,
                 },
                 _cancellation.Token).ConfigureAwait(true);

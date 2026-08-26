@@ -188,6 +188,50 @@ public sealed record StepVerificationRecord(
 }
 
 /// <summary>
+/// What the supervision barrier did at one step's tool boundary (workplan task 95).
+/// <para>
+/// Recorded inside the step it judged rather than as a step of its own, which is the shape
+/// <see cref="StepCritiqueRecord"/> already uses for the same reason: a panel and a supervisor are
+/// both actors that call no tool, and inventing a step for them would put a row in the transcript
+/// that the loop never took.
+/// </para>
+/// <para>
+/// Both predicate states are here because they are what makes "was that intervention justified" a
+/// question with an answer rather than a judgement call - and because the interventions that
+/// release for nothing, on revalidation, are the ones the design is built around.
+/// </para>
+/// </summary>
+/// <param name="TriggerId">The condition that armed the barrier - see <c>SupervisionTrigger</c>.</param>
+/// <param name="Release">Why the worker was let go - see <c>SupervisionRelease</c>.</param>
+/// <param name="WaitedMs">How long the worker was actually held.</param>
+/// <param name="Before">What held when the barrier armed, before the tool ran.</param>
+/// <param name="After">What held once the tool's result was in the ledger.</param>
+public sealed record StepSupervisionRecord(
+    string TriggerId,
+    string Release,
+    double WaitedMs,
+    IReadOnlyList<string> Before,
+    IReadOnlyList<string> After)
+{
+    /// <summary>The verdict word, when anything was asked and answered.</summary>
+    public string? Verdict { get; init; }
+
+    /// <summary>The one sentence it gave, which is advice rather than the mechanism.</summary>
+    [ModelFacing]
+    public string? Reason { get; init; }
+
+    /// <summary>What it wrote into the pinned block, which is the durable half.</summary>
+    public IReadOnlyList<string>? Forbid { get; init; }
+
+    /// <summary>
+    /// The model the server said answered - the checkpoint where it names one. An alias is
+    /// indirection, and a repointed alias silently changes what every supervised/unsupervised
+    /// comparison means.
+    /// </summary>
+    public string? Model { get; init; }
+}
+
+/// <summary>
 /// The per-step log schema (CLAUDE.md §9, workplan task 5).
 /// <para>
 /// This is the contract that makes a run reconstructable as a transcript from the logs alone.
@@ -298,6 +342,13 @@ public sealed record StepRecord
     /// any (workplan task 36). Null when nothing was verified.
     /// </summary>
     public StepVerificationRecord? Verification { get; init; }
+
+    /// <summary>
+    /// What the supervision barrier did at this step's tool boundary (workplan task 95). Null on
+    /// every step of an unsupervised run, and on every step of a supervised one where no condition
+    /// held.
+    /// </summary>
+    public StepSupervisionRecord? Supervision { get; init; }
 
     /// <summary>Error detail when the step failed.</summary>
     public string? Error { get; init; }

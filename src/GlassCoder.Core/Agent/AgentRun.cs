@@ -102,6 +102,26 @@ public sealed record AgentRunRequest
     /// </summary>
     public string? CriticRole { get; init; }
 
+    /// <summary>
+    /// Whether this run is supervised: the barrier arms at its tool boundaries and a supervisor may
+    /// interrupt it (workplan task 94).
+    /// <para>
+    /// On the request for the reason <see cref="CriticRole"/> is. Supervision changes what the run
+    /// <em>does</em> - which models it addresses, what reaches its context, how many steps it takes
+    /// - so a switch that could be flipped mid-run would make one run two arms and its metrics
+    /// unattributable. Read once, when the run starts.
+    /// </para>
+    /// <para>
+    /// Deliberately not in <c>IConfiguration</c>: everything there is hashed into the provenance
+    /// stamp, so an operator's checkbox living in it would relabel every arm and make the runs
+    /// either side incomparable. The <em>settings</em> - thresholds, deadlines, the supervisor's
+    /// endpoint - do belong in the hash, because they genuinely change what a supervised run is.
+    /// <c>GlassCoder:Supervision:Enabled</c> is the configuration lever that supervises every run,
+    /// which is what an ablation arm needs; this is the one that supervises this one.
+    /// </para>
+    /// </summary>
+    public bool Supervised { get; init; }
+
     /// <summary>System prompt override. Falls back to the configured prompt.</summary>
     public string? SystemPrompt { get; init; }
 
@@ -163,6 +183,12 @@ public sealed record AgentRunResult
     /// things this counts. See <see cref="Diagnostics.RunLedger"/>.
     /// </summary>
     public string? Ledger { get; init; }
+
+    /// <summary>
+    /// The trajectory conditions the harness recognised, by name and count (workplan task 91).
+    /// Null when it recognised none. See <see cref="Supervision.SupervisionTrigger"/>.
+    /// </summary>
+    public IReadOnlyDictionary<string, int>? Triggers { get; init; }
 
     /// <summary>Prompt tokens across the run.</summary>
     public long InputTokens { get; init; }

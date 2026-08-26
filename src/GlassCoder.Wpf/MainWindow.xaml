@@ -98,6 +98,14 @@
                evidence, the same sentence back - only how fast it happens and whether anybody
                watching can follow it, so it is the one header control that may be reached for
                mid-run. -->
+          <!-- Read like the second opinion above it and not like Presentation below it:
+               supervision changes what the run does - which models it addresses, what reaches its
+               context, how many steps it takes - so a box swapped mid-flight would make one run
+               two arms. Unticked at every start, because an experiment is a run. -->
+          <CheckBox Content="Supervision" Foreground="White" Margin="0,0,0,6"
+                    IsChecked="{Binding Supervising}"
+                    IsEnabled="{Binding SupervisionAvailable}"
+                    ToolTip="{Binding SupervisionTooltip}" />
           <CheckBox Content="Presentation" Foreground="White" Margin="0,0,0,6"
                     IsChecked="{Binding Presenting}"
                     ToolTip="Show the launches. The window is held up for two seconds, values are typed a character at a time, and the control being read or pressed is ringed on screen. Slower, and safe to switch mid-run." />
@@ -155,6 +163,15 @@
 
     <Border DockPanel.Dock="Bottom" Background="#ECEFF1" Padding="12,6">
       <TextBlock Text="{Binding Status}" Foreground="#263238" TextWrapping="Wrap" />
+    </Border>
+
+    <!-- The pause, while there is one. A worker held at the barrier with nothing on screen is an
+         application that looks hung, and the first slow deliberation would send somebody to debug
+         the wrong subsystem entirely. Above the status bar rather than in it, because the status
+         line is the finished run's and this is about the one still going. -->
+    <Border DockPanel.Dock="Bottom" Background="#F3E5F5" Padding="12,4"
+            Visibility="{Binding SupervisionWaiting, Converter={StaticResource BoolToVisibility}}">
+      <TextBlock Text="{Binding SupervisionWaitingText}" Foreground="#4A148C" TextWrapping="Wrap" />
     </Border>
 
     <!-- The second opinion on the finished run. It advises you rather than the agent, so it sits

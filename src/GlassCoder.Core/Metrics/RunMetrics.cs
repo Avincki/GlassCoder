@@ -114,6 +114,34 @@ public sealed record RunMetrics
     public int UnverifiedVerifications { get; init; }
 
     /// <summary>
+    /// Whether this run was supervised (workplan task 96). Part of the arm, and stated in the
+    /// metrics rather than inferred from whether any intervention happened: a supervised run in
+    /// which nothing ever armed is evidence, and it is evidence that looks exactly like an
+    /// unsupervised run unless the flag is here.
+    /// </summary>
+    public bool Supervised { get; init; }
+
+    /// <summary>
+    /// Times the barrier armed, and how the pause ended (workplan task 96).
+    /// <para>
+    /// The cheap half is counted because it is most of the design: a condition the tool answered
+    /// releases for zero tokens, and a metric that recorded only the interventions would make the
+    /// mechanism that matters invisible - and would make a supervisor that never fires
+    /// indistinguishable from one that fires and is always right.
+    /// </para>
+    /// </summary>
+    public int SupervisionPauses { get; init; }
+
+    /// <inheritdoc cref="SupervisionPauses" />
+    public int SupervisionClearedOnRevalidation { get; init; }
+
+    /// <summary>Pauses that actually asked something of a model.</summary>
+    public int SupervisionDeliberations { get; init; }
+
+    /// <summary>Deliberations that asked the worker for something, rather than saying carry on.</summary>
+    public int SupervisionInterventions { get; init; }
+
+    /// <summary>
     /// What the model thought this run, and at which level it was asked to (HISTORY 2026-08-23).
     /// <para>
     /// Characters of reasoning the server returned across every step, and how many steps

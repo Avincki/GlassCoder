@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using GlassCoder.Core.Context;
+using GlassCoder.Core.Supervision;
 using GlassCoder.Core.Diagnostics;
 using GlassCoder.Core.Metrics;
 using GlassCoder.Core.Provenance;
@@ -53,6 +54,9 @@ public sealed class AgentLoop : IAgentLoop
     private readonly AdvisoryNotices? _notices;
     private readonly WorkspaceOptions? _workspace;
     private readonly GlassCoder.Tools.Retrieval.IRetrievalPolicy? _retrieval;
+    private readonly SupervisionOptions _supervision;
+    private readonly ISupervisor? _supervisor;
+    private readonly SupervisionPresence? _presence;
 
     /// <summary>Creates the loop.</summary>
     public AgentLoop(
@@ -76,7 +80,10 @@ public sealed class AgentLoop : IAgentLoop
         AdvisoryNotices? notices = null,
         IOptions<WorkspaceOptions>? workspace = null,
         GlassCoder.Tools.Retrieval.IRetrievalPolicy? retrieval = null,
-        IServedModelIdentity? identity = null)
+        IServedModelIdentity? identity = null,
+        IOptions<SupervisionOptions>? supervision = null,
+        ISupervisor? supervisor = null,
+        SupervisionPresence? presence = null)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -101,6 +108,9 @@ public sealed class AgentLoop : IAgentLoop
         _notices = notices;
         _workspace = workspace?.Value;
         _retrieval = retrieval;
+        _supervision = supervision?.Value ?? new SupervisionOptions();
+        _supervisor = supervisor;
+        _presence = presence;
     }
 
     /// <inheritdoc />
@@ -191,11 +201,28 @@ public sealed class AgentLoop : IAgentLoop
 
         // Everything about not-making-progress - repeated failures, stalled read loops, and
         // stopping over a red tree - lives in the sentry, so the loop body stays the cycle.
-        RunProgressSentry sentry = new();
+        RunProgressSentry sentry = new(_supervision);
 
         // And everything the run actually executed, so the report it ends on can be read beside a
         // count of the work behind it (workplan task 88).
         RunLedger ledger = new();
+
+        // The pause at the tool boundary (workplan task 92). Off unless configuration says
+        // otherwise, and with nothing behind it unless a supervisor was registered - in which case
+        // it arms, revalidates for free, and releases, which is all the machinery ever does.
+        // Two switches, and they mean different things (workplan task 94). Configuration supervises
+        // every run, which is what an ablation arm needs and what belongs in the provenance hash;
+        // the request supervises this one, which is what the operator's checkbox is. Read once,
+        // here: from this point the run is one arm whatever anything does next.
+        bool supervised = _supervision.Enabled || request.Supervised;
+        metrics.Supervised = supervised;
+        SupervisionBarrier barrier =
+            new(_supervision, _supervisor, _time, _logger, _presence) { Enabled = supervised };
+
+        // The run as it accumulates, for the supervisor's ledger (workplan task 90). Kept here
+        // rather than read back off the transcript bus: the bus holds the whole session, and what a
+        // supervisor judges is this run.
+        List<StepRecord> steps = [];
 
         while (true)
         {
@@ -416,7 +443,12 @@ public sealed class AgentLoop : IAgentLoop
                 break;
             }
 
-            // Result: every observation goes back to the model, successes and failures alike.
+            // Armed before the tools are dispatched and revalidated after their results land
+            // (workplan task 92). The ordering is the design: the tool about to run is the most
+            // likely thing in the world to answer the condition that armed this, and finding that
+            // out costs nothing.
+            barrier.Arm(sentry.LiveTriggers());
+
             List<ToolInvocation> invocations =
                 await ExecuteAsync(calls, budget, metrics, cancellationToken).ConfigureAwait(false);
 
@@ -498,33 +530,107 @@ public sealed class AgentLoop : IAgentLoop
                 lastVerification = verification.Record;
             }
 
+            // The worker arrives at the boundary with its tool result and its climb both written
+            // (workplan task 92). Revalidation is free and usually enough; anything past it is
+            // bounded by the barrier's own deadline, and every path out of here releases.
+            IReadOnlyList<string> liveNow = sentry.LiveTriggers();
+            SupervisionOutcome? intervention = await barrier.ArriveAsync(
+                liveNow,
+                budget.Steps,
+
+                // Built only if a deliberation actually happens. The projection walks every step of
+                // the run, and the common case at this boundary is that revalidation cleared the
+                // condition for nothing.
+                () => new SupervisorRequest(
+                    request.RunId,
+                    budget.Steps,
+                    liveNow.Count > 0 ? liveNow[0] : "unknown",
+                    // The step that has just happened is the point of revalidating, so it has to be
+                    // in what the supervisor reads - and it is not written to the transcript until
+                    // the end of the loop body, because its record carries the prompt that is still
+                    // being assembled. This is the same step as the ledger reads it: index, calls,
+                    // climb, and nothing the projection would not have kept anyway.
+                    SupervisorLedger.Describe(
+                        [
+                            .. steps,
+                            new StepRecord
+                            {
+                                RunId = request.RunId,
+                                TaskId = request.TaskId,
+                                StepIndex = step.Index,
+                                Role = step.Role,
+                                StartedAt = step.StartedAt,
+                                Prompt = [],
+                                ToolCalls = [.. invocations.Select(Describe)],
+                                ModelLatencyMs = modelLatency.TotalMilliseconds,
+                                StepLatencyMs = 0,
+                                Outcome = "continued",
+                                Verification = verification?.Record,
+                            },
+                        ],
+                        ledger.Describe())),
+                toolAllowance: ToolAllowance(invocations),
+                cancellationToken).ConfigureAwait(false);
+
+            if (intervention is not null)
+            {
+                metrics.ObserveSupervision(
+                    intervention.Release.ToString(),
+                    intervention.Deliberated,
+                    intervention.Verdict is { Kind: not SupervisorVerdictKind.Continue });
+            }
+
             budget.CountStep();
+            barrier.CountStep();
+
+            // How much of the ceiling is gone, and whether anything has ever verified green behind
+            // it (workplan task 91). Counted, never acted on: the budget already stops the run, and
+            // a second organ stopping it earlier would be a gate nobody asked for.
+            if (budget.MaxTotalTokens > 0)
+            {
+                sentry.ObserveBudget((double)budget.TotalTokens / budget.MaxTotalTokens);
+            }
 
             // Nudged well before the limits, and told what to do differently. A model repeating
             // an unsatisfiable call is usually missing an option, not stuck.
+            //
+            // Pinned, every one of them (workplan task 89). Each is one-shot per subject, so it is
+            // said once and then has to survive on its own; before the pin it did not - the
+            // compactor's digest reads tool calls and their observations, and a user-role message
+            // carrying neither was dropped whole at the horizon. The run long enough to compact is
+            // exactly the run that was told it was repeating itself.
             if (sentry.FailureNudge() is { } failureNudge)
             {
-                messages.Add(new ChatMessage(ChatRole.User, failureNudge));
+                messages.Add(PinnedMessage.Create(ChatRole.User, failureNudge));
             }
 
             if (sentry.StallNudge() is { } stallNudge)
             {
-                messages.Add(new ChatMessage(ChatRole.User, stallNudge));
+                messages.Add(PinnedMessage.Create(ChatRole.User, stallNudge));
             }
 
             if (sentry.PathReadNudge() is { } pathReadNudge)
             {
-                messages.Add(new ChatMessage(ChatRole.User, pathReadNudge));
+                messages.Add(PinnedMessage.Create(ChatRole.User, pathReadNudge));
             }
 
             if (sentry.TestFailureNudge() is { } testFailureNudge)
             {
-                messages.Add(new ChatMessage(ChatRole.User, testFailureNudge));
+                messages.Add(PinnedMessage.Create(ChatRole.User, testFailureNudge));
             }
 
             if (sentry.RedundantVerificationNudge() is { } cachedVerificationNudge)
             {
-                messages.Add(new ChatMessage(ChatRole.User, cachedVerificationNudge));
+                messages.Add(PinnedMessage.Create(ChatRole.User, cachedVerificationNudge));
+            }
+
+            // After the harness's own notes rather than before them, so one step that fires both
+            // organs reads as one turn: what was observed, then what it was judged to mean. A
+            // supervisor's sentence arriving above the facts it is about would be the second voice
+            // talking over the first.
+            if (intervention?.Verdict is { Kind: not SupervisorVerdictKind.Continue } supervisorVerdict)
+            {
+                messages.Add(PinnedMessage.Create(ChatRole.User, Describe(supervisorVerdict)));
             }
 
             // Told once, when it starts to matter. A run that spends its last steps re-checking
@@ -533,14 +639,14 @@ public sealed class AgentLoop : IAgentLoop
             if (!warnedAboutSteps && budget.IsRunningOutOfSteps)
             {
                 warnedAboutSteps = true;
-                messages.Add(new ChatMessage(
+                messages.Add(PinnedMessage.Create(
                     ChatRole.User,
                     $"Budget: {budget.StepsRemaining} of {budget.MaxSteps} steps remain. Finish the highest-value " +
                     "work now and stop. Do not re-run a build or test whose result you already have, and do not " +
                     "start anything you cannot complete in the steps left."));
             }
 
-            LogStep(
+            steps.Add(LogStep(
                 step with { Prompt = prompt },
                 messages,
                 response,
@@ -548,7 +654,8 @@ public sealed class AgentLoop : IAgentLoop
                 modelLatency,
                 "continued",
                 null,
-                verification?.Record);
+                verification?.Record,
+                Describe(intervention)));
 
             // Stopping is kinder than the alternative, which is spending the rest of a finite
             // budget on calls whose answers will not change.
@@ -580,10 +687,16 @@ public sealed class AgentLoop : IAgentLoop
 
         string? runLedger = ledger.Describe();
 
+        // What the harness recognised on the way past, by name (workplan task 91). Recorded and
+        // nothing else: three of these rules have nudged for months without ever being counted, so
+        // whether they predict a run that fails has never been an answerable question.
+        IReadOnlyDictionary<string, int>? triggers = sentry.Triggers.Count == 0 ? null : sentry.Triggers;
+
         AgentRunResult result = new()
         {
             RunId = request.RunId,
             Ledger = runLedger,
+            Triggers = triggers,
             TaskId = request.TaskId,
             Goal = request.Goal,
             CriticRole = request.CriticRole,
@@ -610,6 +723,7 @@ public sealed class AgentLoop : IAgentLoop
             TaskId = request.TaskId,
             Role = role,
             CriticRole = request.CriticRole,
+            Supervised = supervised,
             ReasoningLevel = reasoningLevel,
             ReasoningRequest = reasoningRequest,
             Attempt = request.Attempt,
@@ -621,6 +735,7 @@ public sealed class AgentLoop : IAgentLoop
             Steps = budget.Steps,
             FinalText = finalText,
             Ledger = runLedger,
+            Triggers = triggers,
             InputTokens = budget.InputTokens,
             OutputTokens = budget.OutputTokens,
             TotalTokens = budget.TotalTokens,
@@ -1338,7 +1453,11 @@ public sealed class AgentLoop : IAgentLoop
             StringComparer.Ordinal);
     }
 
-    private void LogStep(
+    /// <summary>
+    /// Writes one step to the transcript and hands the record back, so the loop can keep the run
+    /// it is assembling without re-reading the log it has just written (workplan task 93).
+    /// </summary>
+    private StepRecord LogStep(
         StepContext step,
         IReadOnlyList<ChatMessage> messages,
         ChatResponse? response,
@@ -1346,8 +1465,9 @@ public sealed class AgentLoop : IAgentLoop
         TimeSpan modelLatency,
         string outcome,
         string? error,
-        StepVerificationRecord? verification = null) =>
-        _stepLogger.LogStep(new StepRecord
+        StepVerificationRecord? verification = null,
+        StepSupervisionRecord? supervision = null) =>
+        LogRecord(new StepRecord
         {
             RunId = step.Request.RunId,
             TaskId = step.Request.TaskId,
@@ -1374,8 +1494,15 @@ public sealed class AgentLoop : IAgentLoop
             Outcome = outcome,
             Error = error,
             Verification = verification,
+            Supervision = supervision,
             Todos = _todos.Items.Count == 0 ? null : _todos.Items,
         });
+
+    private StepRecord LogRecord(StepRecord record)
+    {
+        _stepLogger.LogStep(record);
+        return record;
+    }
 
     /// <summary>
     /// One message, reduced to what a transcript needs.
@@ -1422,6 +1549,88 @@ public sealed class AgentLoop : IAgentLoop
 
         return new TranscriptMessage(message.Role.Value, described, toolCalls);
     }
+
+    /// <summary>
+    /// How long the tools of one step were entitled to take, for the barrier's arming deadline
+    /// (workplan task 92).
+    /// <para>
+    /// Keyed to the call rather than to a constant: <c>launch_app</c> asks for its own clock and
+    /// caps it at two minutes, and a cold build over a solution can outlast any number picked in
+    /// the abstract. What the deadline is guarding against is a stale armed barrier firing against
+    /// a ledger it no longer describes - not a tool that legitimately took a while.
+    /// </para>
+    /// </summary>
+    private TimeSpan ToolAllowance(IReadOnlyList<ToolInvocation> invocations)
+    {
+        TimeSpan declared = TimeSpan.Zero;
+
+        foreach (ToolInvocation invocation in invocations)
+        {
+            if (invocation.Arguments?.GetValueOrDefault("timeoutSeconds") is { } value &&
+                double.TryParse(value.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out double seconds) &&
+                seconds > 0)
+            {
+                TimeSpan asked = TimeSpan.FromSeconds(seconds);
+                if (asked > declared)
+                {
+                    declared = asked;
+                }
+            }
+        }
+
+        return declared > TimeSpan.Zero
+            ? declared
+            : TimeSpan.FromMilliseconds(_supervision.ArmingDeadlineMs);
+    }
+
+    /// <summary>
+    /// A verdict as the worker reads it (workplan task 93). The forbidden list leads, because it is
+    /// the durable half: the reason is one sentence of advice and the list is the mechanism.
+    /// </summary>
+    private static string Describe(SupervisorVerdict verdict)
+    {
+        StringBuilder text = new();
+        text.Append("Supervision: ");
+        text.Append(verdict.Kind switch
+        {
+            SupervisorVerdictKind.Redirect =>
+                "this run has been going over the same ground. Change approach rather than repeating it. ",
+            SupervisorVerdictKind.EnrichContext =>
+                "this run looks to be missing something it cannot work out from the tree in front of it. ",
+            _ => string.Empty,
+        });
+
+        text.Append(verdict.Reason);
+
+        if (verdict.Forbid is { Count: > 0 } forbid)
+        {
+            text.Append(CultureInfo.InvariantCulture,
+                $"\nAlready tried in this run, and not working: {string.Join("; ", forbid)}.");
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// One arm-and-release as the transcript keeps it (workplan task 95). Both predicate states go
+    /// with it: the releases that cost nothing are the ones the design is built around, and a
+    /// record that kept only the interventions would make the cheap half invisible.
+    /// </summary>
+    private static StepSupervisionRecord? Describe(SupervisionOutcome? outcome) =>
+        outcome is null
+            ? null
+            : new StepSupervisionRecord(
+                outcome.TriggerId,
+                outcome.Release.ToString(),
+                outcome.WaitedMs,
+                outcome.Before,
+                outcome.After)
+            {
+                Verdict = outcome.Verdict?.Kind.ToString(),
+                Reason = outcome.Verdict?.Reason,
+                Forbid = outcome.Verdict?.Forbid,
+                Model = outcome.Verdict?.Model,
+            };
 
     private static ToolCallRecord Describe(ToolInvocation invocation) =>
         new(
