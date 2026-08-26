@@ -1,4 +1,4 @@
-using GlassCoder.Tools.Build;
+﻿using GlassCoder.Tools.Build;
 using GlassCoder.Tools.Changes;
 using GlassCoder.Tools.Processes;
 using GlassCoder.Tools.Registry;
@@ -598,8 +598,118 @@ public sealed class LaunchAppTests : IDisposable
         evidence.WindowWentUntouched.ShouldBeFalse();
     }
 
-    private LaunchAppTool Tool(IProcessRunner runner, IWindowPresence? windows = null, IUiProbe? probe = null) =>
-        new(runner, _workspace.Guard("src"), new RuntimeEvidence(), windows, probe);
+    /// <summary>
+    /// A launch nobody is watching is killed the moment the probe stops learning from it, and is
+    /// given exactly the clock the caller asked for. Both are what makes a launch cost a second
+    /// rather than a timeout, and neither may move because presentation exists.
+    /// </summary>
+    [Fact]
+    public async Task An_ordinary_launch_is_stopped_as_soon_as_there_is_nothing_left_to_learn()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+
+        await Tool(runner, new StubWindows(true), new StubProbe("212"), new PresentationMode())
+            .LaunchAsync("src/App/App.csproj", timeoutSeconds: 7);
+
+        ProcessRunRequest request = runner.Requests.ShouldHaveSingleItem();
+        request.Linger.ShouldBe(TimeSpan.Zero);
+        request.Timeout.ShouldBe(TimeSpan.FromSeconds(7));
+    }
+
+    /// <summary>
+    /// The ask presentation exists for (workplan task 85): a window that draws, gets driven, and
+    /// is then killed between two frames is a window nobody in the room saw. It stays up.
+    /// </summary>
+    [Fact]
+    public async Task A_presented_launch_holds_the_window_up_after_it_has_finished_with_it()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+
+        await Tool(runner, new StubWindows(true), new StubProbe("212"), new PresentationMode { Enabled = true })
+            .LaunchAsync("src/App/App.csproj", timeoutSeconds: 7);
+
+        ProcessRunRequest request = runner.Requests.ShouldHaveSingleItem();
+        request.Linger.ShouldBe(PresentationMode.Linger);
+        request.Linger.ShouldBeGreaterThanOrEqualTo(TimeSpan.FromSeconds(2));
+
+        // And room for the pacing, because a beat on either side of every step and a value typed
+        // a character at a time do not fit in the clock the model asked for. Bounded, though: the
+        // tree is still killed on a timeout, which is the only promise this tool makes about a
+        // window that hangs.
+        request.Timeout!.Value.ShouldBe(TimeSpan.FromSeconds(7) + PresentationMode.Allowance);
+    }
+
+    /// <summary>
+    /// Reuse answers a reader who has already been told what the window showed. An audience has
+    /// not - so a demonstration whose second launch prints "the previous result was reused" over
+    /// a screen where nothing happened is the flash-and-vanish defect one layer up.
+    /// </summary>
+    [Fact]
+    public async Task A_presented_launch_runs_again_rather_than_reusing_what_it_last_saw()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady().EnqueueReady();
+
+        PresentationMode presentation = new() { Enabled = true };
+        LaunchAppTool tool = new(
+            runner,
+            _workspace.Guard("src"),
+            new RuntimeEvidence(),
+            new StubWindows(true),
+            new StubProbe("212"),
+            changes: null,
+            presentation);
+
+        await tool.LaunchAsync("src/App/App.csproj");
+        ToolObservation<LaunchAppResult> second = await tool.LaunchAsync("src/App/App.csproj");
+
+        second.Reused.ShouldBeFalse();
+        runner.Requests.Count.ShouldBe(2);
+
+        // And with the switch off it is the shortcut it always was: the identical call over an
+        // unchanged tree cannot show anything new.
+        presentation.Enabled = false;
+        ToolObservation<LaunchAppResult> third = await tool.LaunchAsync("src/App/App.csproj");
+
+        third.Reused.ShouldBeTrue();
+        runner.Requests.Count.ShouldBe(2);
+    }
+
+    /// <summary>
+    /// A probe that types and presses without asking a question drove the window, and the summary
+    /// has to say so. It said the opposite - "nothing was typed into it" over a launch that had
+    /// just filled a box and pressed a button - because the test for having driven something was
+    /// a value read back, which such a probe never asks for.
+    /// </summary>
+    [Fact]
+    public async Task A_probe_that_typed_without_reading_is_not_described_as_untouched()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+
+        ToolObservation<LaunchAppResult> observation = await Tool(runner, new StubWindows(true), new StubProbe("212"))
+            .LaunchAsync("src/App/App.csproj", probe: "Answer=Alex; Ok!");
+
+        observation.Summary.ShouldNotContain("nothing was typed into it");
+        observation.Summary.ShouldContain("after that input");
+    }
+
+    private LaunchAppTool Tool(
+        IProcessRunner runner,
+        IWindowPresence? windows = null,
+        IUiProbe? probe = null,
+        PresentationMode? presentation = null) =>
+        new(runner, _workspace.Guard("src"), new RuntimeEvidence(), windows, probe, changes: null, presentation);
 
     private sealed class StubWindows(bool answer) : IWindowPresence
     {

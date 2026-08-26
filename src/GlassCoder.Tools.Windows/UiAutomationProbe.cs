@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
@@ -57,11 +57,40 @@ public sealed class UiAutomationProbe : IUiProbe
     /// </summary>
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>
+    /// Longest a value that is typed one character at a time. Past this the rest goes in at once:
+    /// a paced keystroke is there so an observer can see the box filling, and forty characters is
+    /// already longer than anything that reads as typing rather than as waiting.
+    /// </summary>
+    private const int MaxPacedCharacters = 40;
+
     private readonly ILogger<UiAutomationProbe> _logger;
+    private readonly PresentationMode? _presentation;
+    private readonly IActionSpotlight? _spotlight;
 
     /// <summary>Creates the probe.</summary>
-    public UiAutomationProbe(ILogger<UiAutomationProbe>? logger = null) =>
+    /// <param name="logger">Where a step that could not be carried out is recorded.</param>
+    /// <param name="presentation">
+    /// The shell's switch for a launch somebody is watching. Null, or off, is the ordinary case
+    /// and the fast one: the probe reads and drives the window as quickly as UI Automation allows.
+    /// </param>
+    /// <param name="spotlight">
+    /// Where to draw what is being done, when there is anywhere to draw it. Null on a host with no
+    /// desktop chrome of its own, which costs the pacing nothing - a paced launch with no overlay
+    /// is still a launch an observer can follow, just without the ring.
+    /// </param>
+    public UiAutomationProbe(
+        ILogger<UiAutomationProbe>? logger = null,
+        PresentationMode? presentation = null,
+        IActionSpotlight? spotlight = null)
+    {
         _logger = logger ?? NullLogger<UiAutomationProbe>.Instance;
+        _presentation = presentation;
+        _spotlight = spotlight;
+    }
+
+    /// <summary>Whether this probe is being watched. Read once per call, like the launch's own.</summary>
+    private bool Presenting => _presentation?.Enabled == true;
 
     /// <inheritdoc />
     public Task<IReadOnlyList<UiProbeReading>> RunAsync(
@@ -106,9 +135,25 @@ public sealed class UiAutomationProbe : IUiProbe
         }
 
         Rect windowBounds = Bounds(window);
+        bool presenting = Presenting;
+
+        if (presenting)
+        {
+            Raise(window);
+        }
 
         foreach (Labelled labelled in Walk(found, MaxReadBack, cancellationToken))
         {
+            // The sweep is the half of the rung that does not need electing, and on a launch
+            // nobody asked to drive it is the *only* thing that happens - so when somebody is
+            // watching, it is also the whole of the show. Each control is held up with what it
+            // holds beside it, which is the fact the sweep exists to report.
+            if (presenting)
+            {
+                Illuminate(labelled.Label + " shows “" + labelled.Value + "”", labelled.Element, SpotlightKind.Reading);
+                Pause(PresentationMode.Glance, cancellationToken);
+            }
+
             // And whether it is where it can be read. XamlNotices has been telling runs that
             // "compile and tests cannot see clipping; launch_app can" while launch_app read
             // nothing but text - run 29356042 was warned at step 7, launched three times at 19-21
@@ -118,6 +163,13 @@ public sealed class UiAutomationProbe : IUiProbe
             {
                 Note = OutsideWindow(labelled.Element, windowBounds),
             });
+        }
+
+        if (presenting)
+        {
+            // Off before the linger, so the two seconds the window is held up are two seconds of
+            // the application rather than of the harness's own chrome.
+            _spotlight?.Hide();
         }
 
         return readings;
@@ -284,6 +336,16 @@ public sealed class UiAutomationProbe : IUiProbe
             return readings;
         }
 
+        bool presenting = Presenting;
+
+        // The application is somewhere behind the shell that launched it. Raised before the first
+        // step rather than per step, and without taking focus: this is a demonstration of the
+        // window, not a fight with whatever the operator is typing into.
+        if (presenting)
+        {
+            Raise(window);
+        }
+
         foreach (UiProbeStep step in steps)
         {
             if (cancellationToken.IsCancellationRequested)
@@ -292,13 +354,19 @@ public sealed class UiAutomationProbe : IUiProbe
                 break;
             }
 
-            readings.Add(Perform(window, step, cancellationToken));
+            readings.Add(Perform(window, step, presenting, cancellationToken));
+        }
+
+        if (presenting)
+        {
+            _spotlight?.Hide();
         }
 
         return readings;
     }
 
-    private UiProbeReading Perform(AutomationElement window, UiProbeStep step, CancellationToken cancellationToken)
+    private UiProbeReading Perform(
+        AutomationElement window, UiProbeStep step, bool presenting, CancellationToken cancellationToken)
     {
         string described = Describe(step);
 
@@ -306,6 +374,16 @@ public sealed class UiAutomationProbe : IUiProbe
         if (element is null)
         {
             return new UiProbeReading(described, Ok: false, Saw: null, Problem: refusal);
+        }
+
+        // The highlight goes up before anything moves, and comes down after the window has had a
+        // beat to respond. Both halves matter to somebody watching: the first says what is about
+        // to be touched, and without the second the result of a click appears with nothing on
+        // screen still pointing at what caused it.
+        if (presenting)
+        {
+            Illuminate(step.Narrate(), element, Kind(step.Action));
+            Pause(PresentationMode.Beat, cancellationToken);
         }
 
         try
@@ -318,9 +396,9 @@ public sealed class UiAutomationProbe : IUiProbe
                         return new UiProbeReading(described, Ok: false, Saw: null, Problem: "it does not take typed text");
                     }
 
-                    ((ValuePattern)valuePattern).SetValue(step.Value ?? string.Empty);
+                    Fill((ValuePattern)valuePattern, step.Value ?? string.Empty, presenting, cancellationToken);
                     Thread.Sleep(Settle);
-                    return new UiProbeReading(described, Ok: true, Saw: null, Problem: null);
+                    return Held(new UiProbeReading(described, Ok: true, Saw: null, Problem: null), presenting, cancellationToken);
 
                 case UiProbeAction.Invoke:
                     if (!element.TryGetCurrentPattern(InvokePattern.Pattern, out object invokePattern))
@@ -330,14 +408,17 @@ public sealed class UiAutomationProbe : IUiProbe
 
                     ((InvokePattern)invokePattern).Invoke();
                     Thread.Sleep(Settle);
-                    return new UiProbeReading(described, Ok: true, Saw: null, Problem: null);
+                    return Held(new UiProbeReading(described, Ok: true, Saw: null, Problem: null), presenting, cancellationToken);
 
                 default:
                     // Focus first: see Settle. Failing to take focus is not a failure to read - a
                     // TextBlock cannot be focused and has nothing to commit either.
                     TakeFocus(element);
                     Thread.Sleep(Settle);
-                    return new UiProbeReading(described, Ok: true, Saw: Read(element), Problem: null);
+                    return Held(
+                        new UiProbeReading(described, Ok: true, Saw: Read(element), Problem: null),
+                        presenting,
+                        cancellationToken);
             }
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or ElementNotEnabledException or InvalidOperationException)
@@ -386,6 +467,15 @@ public sealed class UiAutomationProbe : IUiProbe
     /// The application's top-level window, through the same handle
     /// <see cref="WindowPresence"/> polls - so the probe attaches to whatever the launch declared
     /// ready, rather than to some other window of the same process.
+    /// <para>
+    /// <strong>Except when a dialogue is up, which it takes in preference.</strong> A modal dialog
+    /// is a top-level window of its own and not a descendant of the window that opened it, so a
+    /// walk from the main window cannot reach a single control on it: the sweep would report the
+    /// window <em>behind</em> the dialogue - disabled, untouchable, and not what anyone is looking
+    /// at - and a probe step would refuse every name the dialogue offers. An application whose
+    /// first act is to ask a question was, until this, an application <c>launch_app</c> could only
+    /// say had drawn something.
+    /// </para>
     /// </summary>
     private AutomationElement? FindWindow(int processId, CancellationToken cancellationToken)
     {
@@ -398,7 +488,10 @@ public sealed class UiAutomationProbe : IUiProbe
                 process.Refresh();
                 if (process.MainWindowHandle != IntPtr.Zero)
                 {
-                    return AutomationElement.FromHandle(process.MainWindowHandle);
+                    // The dialogue if there is one, and otherwise exactly what this always
+                    // returned. Nothing changes for an application that opens no dialogue.
+                    return Foremost(processId, cancellationToken) ??
+                           AutomationElement.FromHandle(process.MainWindowHandle);
                 }
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or ElementNotAvailableException)
@@ -408,6 +501,62 @@ public sealed class UiAutomationProbe : IUiProbe
             }
 
             Thread.Sleep(100);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The window of this process that has the keyboard, when that is not the one
+    /// <see cref="Process.MainWindowHandle"/> points at - which is how a dialogue is found.
+    /// <para>
+    /// A dialog is a top-level window of its own. When it is owned, UI Automation happens to place
+    /// it under the owner, so a walk from the main window reaches it by luck; when it is opened
+    /// with no owner - <c>new Window().ShowDialog()</c>, which is ordinary code - it is not
+    /// reachable from the main window at all. The sweep then reports the window <em>behind</em>
+    /// the dialogue, disabled and untouchable, while the thing on screen asking a question goes
+    /// unmentioned, and a probe step is refused for every name the dialogue offers.
+    /// </para>
+    /// <para>
+    /// <strong>By focus, and not by <c>IsModal</c>.</strong> That property is the obvious test and
+    /// it does not work: a WPF <c>ShowDialog</c> leaves it false, so a check built on it is a
+    /// check that never fires - shipped machinery that does nothing, which is worse than the gap
+    /// it was meant to close. Keyboard focus is what a dialogue actually takes, whoever opened it
+    /// and however it was constructed, and it is the same thing the observer's eye is on.
+    /// </para>
+    /// <para>
+    /// Null whenever the answer is not certain - the focus is another application's, the tree
+    /// cannot be walked - and the caller then has exactly the window it had before.
+    /// </para>
+    /// </summary>
+    private AutomationElement? Foremost(int processId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            AutomationElement focused = AutomationElement.FocusedElement;
+            if (focused is null || focused.Current.ProcessId != processId)
+            {
+                return null;
+            }
+
+            TreeWalker walker = TreeWalker.ControlViewWalker;
+            AutomationElement current = focused;
+
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                AutomationElement? parent = walker.GetParent(current);
+                if (parent is null || Automation.Compare(parent, AutomationElement.RootElement))
+                {
+                    return current;
+                }
+
+                current = parent;
+            }
+        }
+        catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException
+                                       or ArgumentException)
+        {
+            _logger.LogDebug(ex, "The focused window of process {ProcessId} could not be read", processId);
         }
 
         return null;
@@ -477,6 +626,132 @@ public sealed class UiAutomationProbe : IUiProbe
                 : $"no element by that name; the window offers " +
                   string.Join(", ", walked.Take(MaxReadBack).Select(l => $"{l.Label}=\"{l.Value}\""))),
         };
+    }
+
+    /// <summary>
+    /// Puts <paramref name="text"/> into the box - all at once, or a character at a time when
+    /// somebody is watching.
+    /// <para>
+    /// The paced version is not decoration. A <c>SetValue</c> is one frame: the box is empty, and
+    /// then it holds the whole string, and an observer who blinked has no way to tell the harness
+    /// typed it from the application having started that way. It also exercises the application
+    /// slightly harder, because a box that recomputes on every change recomputes here too.
+    /// </para>
+    /// </summary>
+    private static void Fill(ValuePattern box, string text, bool presenting, CancellationToken cancellationToken)
+    {
+        if (!presenting || text.Length == 0)
+        {
+            box.SetValue(text);
+            return;
+        }
+
+        int paced = Math.Min(text.Length, MaxPacedCharacters);
+
+        box.SetValue(string.Empty);
+        for (int typed = 1; typed <= paced; typed++)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // The clock running out mid-word must not leave the box holding half a value: the
+                // next thing that happens is a read, and "10" where the model asked for "100"
+                // would be reported as a defect in the application rather than in the pacing.
+                box.SetValue(text);
+                return;
+            }
+
+            box.SetValue(text[..typed]);
+            Thread.Sleep(PresentationMode.Keystroke);
+        }
+
+        if (paced < text.Length)
+        {
+            box.SetValue(text);
+        }
+    }
+
+    /// <summary>
+    /// The reading, after the window has been given a beat to show what the step did. Returned
+    /// through rather than called beside the result so no branch of <see cref="Perform"/> can
+    /// forget the second half of the pause.
+    /// </summary>
+    private static UiProbeReading Held(UiProbeReading reading, bool presenting, CancellationToken cancellationToken)
+    {
+        if (presenting)
+        {
+            Pause(PresentationMode.Beat, cancellationToken);
+        }
+
+        return reading;
+    }
+
+    /// <summary>
+    /// Waits, and stops waiting when the launch's clock runs out. Never throws: a pause that was
+    /// cut short is a pause that got what it got, and the step it belongs to still has a reading
+    /// to report.
+    /// </summary>
+    private static void Pause(TimeSpan howLong, CancellationToken cancellationToken)
+    {
+        try
+        {
+            cancellationToken.WaitHandle.WaitOne(howLong);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The launch has already finished with its token. Nothing left to wait for.
+        }
+    }
+
+    /// <summary>Draws the highlight over one control, when there is anywhere to draw it.</summary>
+    private void Illuminate(string caption, AutomationElement element, SpotlightKind kind)
+    {
+        if (_spotlight is null)
+        {
+            return;
+        }
+
+        ScreenRectangle where = Screen(Bounds(element));
+        if (where.IsEmpty)
+        {
+            // A control that was never laid out has nowhere to point at. The pacing still applies,
+            // so the launch reads as deliberate rather than as a stall.
+            return;
+        }
+
+        _spotlight.Show(new SpotlightCue(caption, where, kind));
+    }
+
+    /// <summary>Which highlight an action gets.</summary>
+    private static SpotlightKind Kind(UiProbeAction action) => action switch
+    {
+        UiProbeAction.Set => SpotlightKind.Typing,
+        UiProbeAction.Invoke => SpotlightKind.Pressing,
+        _ => SpotlightKind.Reading,
+    };
+
+    /// <summary>The UI Automation rectangle in the seam's own terms.</summary>
+    private static ScreenRectangle Screen(Rect bounds) =>
+        bounds.IsEmpty ? default : new ScreenRectangle(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
+
+    /// <summary>
+    /// Brings the launched window out from behind the shell that launched it.
+    /// <para>
+    /// Through UI Automation rather than through the window manager, because that is the seam this
+    /// class already holds and it needs no interop of its own. Best effort by design: a window
+    /// that refuses to come forward is a demonstration the operator has to arrange, not a launch
+    /// that failed, and nothing about the evidence depends on it.
+    /// </para>
+    /// </summary>
+    private void Raise(AutomationElement window)
+    {
+        try
+        {
+            window.SetFocus();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ElementNotAvailableException)
+        {
+            _logger.LogDebug(ex, "The launched window could not be brought forward");
+        }
     }
 
     /// <summary>The step in the model's own notation, so its report reads back as what it asked for.</summary>

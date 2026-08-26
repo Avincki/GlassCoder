@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -32,6 +32,23 @@ public interface IUiStateStore
     /// <see cref="PromptHistory.Capacity"/>.
     /// </summary>
     void RememberGoal(string goal);
+
+    /// <summary>
+    /// Whether launches are being shown to an audience: paced, highlighted, and held on screen
+    /// afterwards (workplan task 85).
+    /// <para>
+    /// Here rather than in settings for the reason this whole store exists. A demonstration switch
+    /// in <c>IConfiguration</c> would change the hash the provenance stamp takes of the effective
+    /// configuration, so turning it on would relabel the arm and make the runs on either side of
+    /// it incomparable - a measurement destroyed by a piece of stagecraft.
+    /// </para>
+    /// <para>
+    /// Remembered across restarts because a demonstration is usually a session rather than a
+    /// single run, and re-ticking a box after every restart is how a presenter ends up giving the
+    /// talk with it off.
+    /// </para>
+    /// </summary>
+    bool PresentationMode { get; set; }
 }
 
 /// <summary>
@@ -99,6 +116,7 @@ public sealed class RegistryUiStateStore : IUiStateStore
 {
     private const string KeyPath = @"Software\GlassCoder";
     private const string RecentGoalsName = "RecentGoals";
+    private const string PresentationModeName = "PresentationMode";
 
     /// <summary>What the single-slot version of this store wrote, read once and then retired.</summary>
     private const string LastGoalName = "LastGoal";
@@ -124,6 +142,38 @@ public sealed class RegistryUiStateStore : IUiStateStore
             catch (Exception ex) when (ex is SecurityException or IOException or UnauthorizedAccessException)
             {
                 return [];
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public bool PresentationMode
+    {
+        get
+        {
+            try
+            {
+                using RegistryKey? key = Registry.CurrentUser.OpenSubKey(KeyPath);
+                return key?.GetValue(PresentationModeName) is int stored && stored != 0;
+            }
+            catch (Exception ex) when (ex is SecurityException or IOException or UnauthorizedAccessException)
+            {
+                // A machine whose registry cannot be read presents nothing, which is the same
+                // answer a first-ever start gives and the right default either way.
+                return false;
+            }
+        }
+
+        set
+        {
+            try
+            {
+                using RegistryKey key = Registry.CurrentUser.CreateSubKey(KeyPath);
+                key.SetValue(PresentationModeName, value ? 1 : 0, RegistryValueKind.DWord);
+            }
+            catch (Exception ex) when (ex is SecurityException or IOException or UnauthorizedAccessException)
+            {
+                // The switch still works for this session; only the memory of it is lost.
             }
         }
     }

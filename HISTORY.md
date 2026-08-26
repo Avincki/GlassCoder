@@ -1,4 +1,4 @@
-# History
+﻿# History
 
 Dated session logs: what shipped, what was decided and why, and what is still
 open. Newest first.
@@ -6,6 +6,78 @@ open. Newest first.
 The point of this file is resumption. Anything derivable from the source or the
 commit log does not belong here — decisions, their reasoning, and open threads
 do, because those are what a later session cannot cheaply rediscover.
+
+---
+
+## 2026-08-26 — A launch somebody can watch
+
+**Shipped.** Workplan task 85: presentation mode. A **Presentation** box on the shell header,
+under the second opinion and above Run, that changes three things about `launch_app` and nothing
+about what it reports. The window is held up for two seconds after the probe has finished with it
+rather than killed the instant there is nothing left to learn; a typed value goes into a box a
+character at a time instead of arriving whole between two frames; and the control being touched is
+ringed and captioned on screen - *type "100" into Celsius*, *click Convert* - by a transparent,
+click-through, never-activated overlay window of GlassCoder's own. The unasked-for sweep is
+presented too, so a launch nobody elected to drive is still a launch an audience can follow.
+
+**Decided**
+
+- **The switch is UI state, not configuration.** `IConfiguration` is hashed into the provenance
+  stamp so a run's arm is identifiable; a demonstration toggle in it would relabel every arm and
+  make the runs on either side incomparable. It lives in `IUiStateStore` beside the recent goals,
+  and is remembered across restarts because a demonstration is a session rather than one run.
+- **It is live, unlike the second opinion beside it.** Presentation changes the clock and the
+  screen, never what the run *is* - the same launch happens and the same sentence comes back - so
+  it is the one header control that may be reached for mid-run, which is exactly when a presenter
+  wants it. Each launch still reads it once at the top: the clock a launch is given and the pace
+  its probe keeps have to be one decision.
+- **No input is synthesised.** The typing is `SetValue` one character longer each time and the
+  press is UI Automation's own Invoke, so nothing the harness does can land in a window it was not
+  aimed at. A real cursor was offered and declined - it is the one piece that would commandeer the
+  machine. What presentation *does* take is the foreground: there is no demonstrating a window
+  hidden behind the shell that launched it.
+- **The linger is measured from the end of the probe, not from the ready signal**, because what an
+  observer needs to see is the window's final state - the field just filled in, not the empty one
+  it started from. The timeout still owns the clock: a linger longer than it allows is cut short
+  and the tree is killed regardless, with a bounded 45s allowance on top of the caller's own
+  timeout to pay for the pacing.
+- **Reuse is skipped while presenting.** Reuse answers a reader who has already been told what the
+  window showed. An audience has not, and a second launch printing "the previous result was reused"
+  over a screen where nothing happened is the flash-and-vanish defect one layer up.
+
+**Three defects the running application found and no test would have.** This was built and then
+driven against a throwaway converter app with the real tool, which is the whole reason the list
+below exists.
+
+- **An unowned modal dialogue was invisible to the probe.** A dialog is a top-level window of its
+  own. Owned, UI Automation happens to place it under the owner and a walk from the main window
+  reaches it by luck; opened with no owner - `new Window().ShowDialog()`, ordinary code - it is not
+  reachable at all, so the sweep reported the *disabled window behind the dialogue* while the thing
+  on screen asking a question went unmentioned and every probe step was refused. `WindowPattern`'s
+  `IsModal` is the obvious test and it does not work: a WPF `ShowDialog` leaves it false, so the
+  first fix was shipped machinery that never fired. It goes by keyboard focus now - what a dialogue
+  actually takes, however it was constructed, and where the observer is looking anyway.
+- **The highlight strobed.** A repeating key-frame fade restarts at zero every cycle, so the ring
+  the observer is meant to be following blinked out entirely once every 1.4 seconds. It fades in
+  once and holds; the glow behind it breathes instead.
+- **`launch_app` described a launch that typed as untouched.** `Answer=Alex; Ok!` fills a box and
+  presses a button, reads nothing because it was not asked to, and came back as *"nothing was typed
+  into it"* - a launch that drove an application telling the model it had not touched it. The test
+  for having driven something was a value read back, which such a probe never asks for. It is now
+  the same predicate the completion critique's own flag used, extracted so the two cannot disagree
+  again. Available to any probe that typed without reading since the probe shipped in task 71.
+
+**Open**
+
+- The overlay spans the virtual screen as one window, so it takes one monitor's DPI. Correct on a
+  scaled single display, approximate across two at different scales. Fine for a demonstration and
+  worth knowing before anyone tries it on a projector plus a laptop panel.
+- The first cue of a session fades in slightly late while the overlay window is created. Every one
+  after it is immediate. Pre-creating the window when the box is ticked would fix it and has not
+  been done.
+- Numbering: `WORKPLAN.md` and `WORKPLAN-glasscontext.md` both reached tasks 77 and 78
+  independently, and the second runs to 84. This is 85 to be unambiguous. The two sequences want
+  reconciling before the next task is written.
 
 ---
 

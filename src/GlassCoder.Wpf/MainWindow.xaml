@@ -93,6 +93,14 @@
                     IsChecked="{Binding UseRemoteCritic}"
                     IsEnabled="{Binding RemoteCriticAvailable}"
                     ToolTip="{Binding RemoteCriticTooltip}" />
+          <!-- Beneath the second opinion and above Run, but read differently from either: this
+               one is live. It changes nothing about what the run is - the same launch, the same
+               evidence, the same sentence back - only how fast it happens and whether anybody
+               watching can follow it, so it is the one header control that may be reached for
+               mid-run. -->
+          <CheckBox Content="Presentation" Foreground="White" Margin="0,0,0,6"
+                    IsChecked="{Binding Presenting}"
+                    ToolTip="Show the launches. The window is held up for two seconds, values are typed a character at a time, and the control being read or pressed is ringed on screen. Slower, and safe to switch mid-run." />
           <Button Content="Run" Padding="18,4" Margin="0,0,0,4"
                   Command="{Binding RunCommand}"
                   ToolTip="Start the run. Ctrl+Enter does the same from the goal box." />

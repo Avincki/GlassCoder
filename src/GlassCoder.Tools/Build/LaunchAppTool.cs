@@ -66,6 +66,7 @@ public sealed class LaunchAppTool : IToolSet
     private readonly IWindowPresence? _windows;
     private readonly IUiProbe? _probe;
     private readonly IChangeLog? _changes;
+    private readonly PresentationMode? _presentation;
     private readonly ILogger<LaunchAppTool> _logger;
 
     /// <summary>Creates the tool.</summary>
@@ -76,6 +77,7 @@ public sealed class LaunchAppTool : IToolSet
         IWindowPresence? windows = null,
         IUiProbe? probe = null,
         IChangeLog? changes = null,
+        PresentationMode? presentation = null,
         ILogger<LaunchAppTool>? logger = null)
     {
         _processes = processes;
@@ -84,8 +86,20 @@ public sealed class LaunchAppTool : IToolSet
         _windows = windows;
         _probe = probe;
         _changes = changes;
+        _presentation = presentation;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<LaunchAppTool>.Instance;
     }
+
+    /// <summary>
+    /// Whether launches are being shown to somebody right now.
+    /// <para>
+    /// Live rather than cached, because the switch is on the shell and an operator may reach for
+    /// it between two steps of a running agent. Each launch reads it into a local at the top for
+    /// the twin reason: a launch cannot be half presented, because the timeout it was given and
+    /// the pace the probe keeps have to be the same decision.
+    /// </para>
+    /// </summary>
+    private bool Presenting => _presentation?.Enabled == true;
 
     /// <summary>Starts the application and reports whether it ran.</summary>
     [GlassCoderTool(ToolName, Order = 65)]
@@ -146,6 +160,10 @@ public sealed class LaunchAppTool : IToolSet
 
         int seconds = Math.Clamp(timeoutSeconds, 1, MaxTimeoutSeconds);
 
+        // Read once. Everything downstream - the clock, the linger, whether the reuse shortcut is
+        // taken - has to agree about which kind of launch this is.
+        bool presenting = Presenting;
+
         // The application's own executable when it can be found, because the window belongs to
         // whatever process draws it: under `dotnet run` that is a grandchild, and the handle this
         // polls for would stay zero for the whole timeout. Falling back to `dotnet run` costs
@@ -172,7 +190,12 @@ public sealed class LaunchAppTool : IToolSet
             CultureInfo.InvariantCulture,
             $"{verdict.RelativePath}|{AppliedChanges()}|{probe ?? string.Empty}");
 
-        if (_evidence.TryReuse(memo, out LaunchAppResult reused, out string reusedSummary))
+        // Except when somebody is watching. Reuse is an answer to a reader who has already been
+        // told what the window showed; an audience has not, and a demonstration whose second
+        // launch prints "the previous result was reused" over a screen where nothing happened is
+        // the flash-and-vanish defect one layer up. The launch is real either way - what
+        // presentation turns off is the shortcut, not the evidence.
+        if (!presenting && _evidence.TryReuse(memo, out LaunchAppResult reused, out string reusedSummary))
         {
             return Observation.Ok(
                 ToolName,
@@ -195,7 +218,13 @@ public sealed class LaunchAppTool : IToolSet
 
         request = request with
         {
-            Timeout = TimeSpan.FromSeconds(seconds),
+            // A presented launch is paced for eyes, so it needs room the model's timeout was never
+            // sized for - a beat on either side of every step, a value typed a character at a
+            // time, and two seconds at the end with the answer on screen. Bounded, and bounded by
+            // a constant: the tree is still killed on a clock, which is the only promise this tool
+            // makes about a window that hangs.
+            Timeout = TimeSpan.FromSeconds(seconds) + (presenting ? PresentationMode.Allowance : TimeSpan.Zero),
+            Linger = presenting ? PresentationMode.Linger : TimeSpan.Zero,
             ReadyWhen = watched ? _windows!.HasVisibleWindow : null,
 
             // The probe runs in the one gap where the application is both up and about to be
@@ -280,7 +309,15 @@ public sealed class LaunchAppTool : IToolSet
         // Three states, because there are three: a window nobody touched, a window that was driven
         // and answered, and a window read after being driven - which is the strongest of the three
         // and had no way to say so while asking a question switched the sweep off.
-        bool droveIt = asked && readings.Any(r => r.Saw is not null);
+        //
+        // Driven means driven, whether or not the script also asked a question. Read back alone
+        // was the original test and it is wrong by one probe: `Answer=Alex; Ok!` types into a
+        // window and presses a button, reads nothing because it was not asked to, and was
+        // reported as "nothing was typed into it" - a launch that drove an application telling
+        // the model it had not touched it. Found by a dialogue driven under presentation
+        // (workplan task 85); the same sentence has been available to any probe that typed
+        // without reading since the probe shipped.
+        bool droveIt = asked && (readings.Any(r => r.Saw is not null) || InputSent(script, readings));
         string hedge = (droveIt, swept.Count > 0) switch
         {
             (true, true) => ", and this is the whole window after that input.",
@@ -319,13 +356,7 @@ public sealed class LaunchAppTool : IToolSet
 
         summary += ProbeReport(asked, script, readings, swept, showedWindow, watched);
 
-        // Whether anything was done *to* the window, as opposed to read off it. A Set or an Invoke
-        // that worked is the one reading that comes back Ok with nothing read back - the probe
-        // returns what it saw only for a Read - and the script is consulted too so this can only be
-        // true of a launch that asked to drive something in the first place.
-        bool inputSent =
-            script.Steps.Any(s => s.Action is UiProbeAction.Set or UiProbeAction.Invoke) &&
-            readings.Any(r => r.Ok && r.Saw is null);
+        bool inputSent = InputSent(script, readings);
 
         // Kept for the completion critique, which is the panel that asked for this in the first
         // place and cannot see a tool observation on its own - and keyed, so the next identical
@@ -351,6 +382,23 @@ public sealed class LaunchAppTool : IToolSet
     /// states rather than listening for events.
     /// </para>
     /// </summary>
+    /// <summary>
+    /// Whether anything was done <em>to</em> the window, as opposed to read off it.
+    /// <para>
+    /// A Set or an Invoke that worked is the one reading that comes back Ok with nothing read
+    /// back - the probe returns what it saw only for a Read - and the script is consulted too so
+    /// this can only be true of a launch that asked to drive something in the first place.
+    /// </para>
+    /// <para>
+    /// One function because two callers now need the same answer, and they are the two halves of
+    /// the same claim: the sentence the model reads, and the flag the completion critique reads.
+    /// They disagreed for as long as only the second existed.
+    /// </para>
+    /// </summary>
+    private static bool InputSent(UiProbeScript script, IReadOnlyList<UiProbeReading> readings) =>
+        script.Steps.Any(s => s.Action is UiProbeAction.Set or UiProbeAction.Invoke) &&
+        readings.Any(r => r.Ok && r.Saw is null);
+
     private int AppliedChanges() =>
         _changes is null
             ? 0

@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using GlassCoder.TestSupport;
 using GlassCoder.Tools.Processes;
 
@@ -66,6 +66,69 @@ public sealed class ProcessRunnerTests
         result.ReadySignalled.ShouldBeTrue();
         result.TimedOut.ShouldBeFalse();
         result.Duration.ShouldBeLessThan(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>
+    /// The other half of that bargain (workplan task 85). Killing a process the instant its
+    /// evidence arrives is right for a reader who gets a sentence and wrong for one watching the
+    /// screen, where it is a window that flashes and vanishes. The linger is the difference, and
+    /// it is measured from the end of the ready callback so what stays up is the window's final
+    /// state rather than the one it started in.
+    /// </summary>
+    [Fact]
+    public async Task A_linger_leaves_a_ready_process_up_after_everything_has_been_learned_from_it()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        ProcessRunner runner = new();
+
+        ProcessRunResult result = await runner.RunAsync(
+            new ProcessRunRequest("cmd.exe", ["/c", "ping", "-n", "30", "127.0.0.1"])
+            {
+                Timeout = TimeSpan.FromSeconds(20),
+                ReadyPollInterval = TimeSpan.FromMilliseconds(50),
+                ReadyWhen = _ => true,
+                Linger = TimeSpan.FromSeconds(2),
+            });
+
+        result.ReadySignalled.ShouldBeTrue();
+        result.TimedOut.ShouldBeFalse();
+
+        // Ready is signalled on the first poll, so essentially all of this is the linger. The
+        // slack is one poll interval and a process kill, not a margin for the wait being skipped.
+        result.Duration.ShouldBeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(1900));
+        result.Duration.ShouldBeLessThan(TimeSpan.FromSeconds(8));
+    }
+
+    /// <summary>
+    /// And the timeout still owns the clock. A linger longer than the launch was given is cut
+    /// short rather than honoured - the promise this class makes is that the tree is killed, and
+    /// a piece of stagecraft must not be able to suspend it.
+    /// </summary>
+    [Fact]
+    public async Task A_linger_cannot_outlast_the_timeout()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        ProcessRunner runner = new();
+
+        ProcessRunResult result = await runner.RunAsync(
+            new ProcessRunRequest("cmd.exe", ["/c", "ping", "-n", "30", "127.0.0.1"])
+            {
+                Timeout = TimeSpan.FromSeconds(2),
+                ReadyPollInterval = TimeSpan.FromMilliseconds(50),
+                ReadyWhen = _ => true,
+                Linger = TimeSpan.FromMinutes(5),
+            });
+
+        result.ReadySignalled.ShouldBeTrue();
+        result.Duration.ShouldBeLessThan(TimeSpan.FromSeconds(10));
     }
 
     [Fact]

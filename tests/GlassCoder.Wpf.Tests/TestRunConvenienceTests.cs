@@ -544,6 +544,9 @@ public sealed class TestRunConvenienceTests
 
         public IReadOnlyList<string> RecentGoals => _recent;
 
+        /// <summary>The presentation switch as a plain field: what was written is what is read.</summary>
+        public bool PresentationMode { get; set; }
+
         public void RememberGoal(string goal) => _recent = PromptHistory.With(_recent, goal);
     }
 

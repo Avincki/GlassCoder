@@ -2,6 +2,7 @@ using System;
 using System.Windows.Threading;
 using GlassCoder.Tools.Changes;
 using GlassCoder.Tools.Guardrails;
+using GlassCoder.Tools.Processes;
 using GlassCoder.Tools.Windows;
 using GlassCoder.Wpf.Services;
 using GlassCoder.Wpf.ViewModels;
@@ -83,6 +84,13 @@ public static class DesktopServiceCollectionExtensions
         // free of that (ArchitectureTests). A host that cannot register it launches applications
         // exactly as before and says it has no probe when asked for one.
         services.AddWindowsTools();
+
+        // What the probe draws over the window it is driving, when the shell's presentation switch
+        // is on (workplan task 85). Registered before nothing and after nothing in particular -
+        // the probe takes it as an optional dependency, so a host without a desktop simply has no
+        // overlay and paces the launch without one. The window itself is built on first use, so
+        // resolving this graph never puts anything on screen.
+        services.AddSingleton<IActionSpotlight, SpotlightOverlay>();
 
         // Settings: transient, so Cancel discards the edits rather than leaving a half-edited
         // view model behind for the next time the dialog opens.

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
@@ -10,6 +10,7 @@ using GlassCoder.Core.Agent;
 using GlassCoder.Core.Verification;
 using GlassCoder.Models;
 using GlassCoder.Models.Configuration;
+using GlassCoder.Tools.Processes;
 using GlassCoder.Tools.Registry;
 using GlassCoder.Wpf.Mvvm;
 using GlassCoder.Wpf.Services;
@@ -45,6 +46,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly ModelsOptions _models;
     private readonly AgentOptions _agent;
     private readonly IUiStateStore? _uiState;
+    private readonly PresentationMode? _presentation;
     private bool _describingModels;
     private string _modelsCheckedAt = string.Empty;
     private object? _currentView;
@@ -54,6 +56,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private string _status = "Ready.";
     private bool _isRunning;
     private bool _useRemoteCritic;
+    private bool _presenting;
     private RunReview? _review;
     private string? _reviewedGoal;
     private int _reviewedAttempt;
@@ -79,7 +82,8 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         IOptions<ModelsOptions> models,
         IOptions<AgentOptions> agent,
         IUiStateStore? uiState = null,
-        LimitExtensionGate? limitGate = null)
+        LimitExtensionGate? limitGate = null,
+        PresentationMode? presentation = null)
     {
         ArgumentNullException.ThrowIfNull(critique);
         ArgumentNullException.ThrowIfNull(models);
@@ -95,6 +99,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         _models = models.Value;
         _agent = agent.Value;
         _uiState = uiState;
+        _presentation = presentation;
         _dispatcher = Dispatcher.CurrentDispatcher;
 
         // The loop pauses on this question from a background thread; the banner answers it
@@ -120,6 +125,12 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         // pre-fill: the box is editable and empty on a first-ever start.
         ReadRecentGoals();
         _goal = RecentGoals.Count > 0 ? RecentGoals[0] : string.Empty;
+
+        // The presentation switch as it was left. Through the property setter's own path rather
+        // than straight into the field, because the switch is only a switch once the harness has
+        // been told: a box that shows ticked over a launch nobody paced is worse than an unticked
+        // one, and this is the single place a restart could produce that.
+        Presenting = _uiState?.PresentationMode ?? false;
 
         RunCommand = new RelayCommand(async () => await RunAsync().ConfigureAwait(true), () => !IsRunning);
         CancelCommand = new RelayCommand(() => _cancellation?.Cancel(), () => IsRunning);
@@ -287,6 +298,54 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
                 // asked anything: querying it at startup would send the key to a vendor on every
                 // launch, whether or not the second opinion was ever wanted.
                 _ = DescribeModelsAsync();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether a launch is shown to an audience rather than raced past one (workplan task 85).
+    /// <para>
+    /// The tick does three things to <c>launch_app</c>, and they are one decision because a
+    /// demonstration needs all three: the window is held on screen for two seconds after
+    /// everything has been learned from it rather than killed the instant the probe stops
+    /// reading; a probe step is paced, and a typed value goes in a character at a time instead of
+    /// arriving whole between two frames; and the control being touched is ringed and captioned
+    /// on screen, so an observer can see <em>what</em> was done and <em>to what</em>.
+    /// </para>
+    /// <para>
+    /// <strong>Live, not read at Run.</strong> It is the one control on this header that does not
+    /// change what the run <em>is</em>, so unlike the second opinion it can be reached for
+    /// mid-run - which is exactly when a presenter wants it, having just watched a window flash
+    /// past. Nothing about the evidence changes either way: the same launch happens, the same
+    /// sentence is reported, and only the clock and the screen differ.
+    /// </para>
+    /// <para>
+    /// <strong>It sends no input to the operating system.</strong> The pacing is UI Automation
+    /// slowed down; no mouse is moved and no keystroke is synthesised. It does bring the launched
+    /// window to the front, though, because a demonstration of a window hidden behind this one is
+    /// no demonstration - so a presented launch takes the foreground while it runs.
+    /// </para>
+    /// </summary>
+    public bool Presenting
+    {
+        get => _presenting;
+        set
+        {
+            if (!SetProperty(ref _presenting, value))
+            {
+                return;
+            }
+
+            // The harness first, the memory of it second. The switch that matters is the one the
+            // launch reads; the registry only decides what the next start opens with.
+            if (_presentation is not null)
+            {
+                _presentation.Enabled = value;
+            }
+
+            if (_uiState is not null)
+            {
+                _uiState.PresentationMode = value;
             }
         }
     }

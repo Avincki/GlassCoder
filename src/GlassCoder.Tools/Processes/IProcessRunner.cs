@@ -63,6 +63,25 @@ public sealed record ProcessRunRequest(string FileName, IReadOnlyList<string> Ar
     /// </para>
     /// </summary>
     public Func<int, CancellationToken, Task>? OnReady { get; init; }
+
+    /// <summary>
+    /// How long to leave a ready process running after <see cref="OnReady"/> has finished, before
+    /// the tree is killed. Zero - the default - kills it the moment there is nothing left to learn.
+    /// <para>
+    /// This exists for the one caller whose reader is a person rather than a critic (workplan task
+    /// 82). Everything else about a ready signal is an optimisation for the model: the evidence
+    /// arrives, the process is killed, and the launch costs a second instead of a timeout. On a
+    /// screen that is a window that flashes and vanishes, and an application whose dialogue nobody
+    /// got to see.
+    /// </para>
+    /// <para>
+    /// Measured from the end of the callback rather than from the ready signal, because what an
+    /// observer needs to see is the window's <em>final</em> state - the field the probe just filled
+    /// in, not the empty one it started from. Bounded by <see cref="Timeout"/> like everything
+    /// else here: a linger longer than the clock allows is cut short, and the kill still happens.
+    /// </para>
+    /// </summary>
+    public TimeSpan Linger { get; init; }
 }
 
 /// <summary>What a child process did.</summary>

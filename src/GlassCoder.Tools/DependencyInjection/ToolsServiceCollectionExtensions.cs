@@ -209,6 +209,11 @@ public static class ToolsServiceCollectionExtensions
         // How many tests the last climb over each target ran, so a green can say what moved.
         services.TryAddSingleton<GlassCoder.Tools.Verification.TestCountMemo>();
         services.TryAddSingleton<IWindowPresence, WindowPresence>();
+
+        // Whether a launch is being shown to somebody. One instance, because the shell flips it
+        // and the launch and the probe read it - and registered here rather than beside the
+        // desktop so a host without a shell still resolves the tool, off, as it always did.
+        services.TryAddSingleton<PresentationMode>();
         services.TryAddSingleton<LaunchAppTool>();
 
         services.AddSingleton<IToolSet>(sp => sp.GetRequiredService<CreateFileTool>());

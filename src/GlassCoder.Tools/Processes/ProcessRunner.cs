@@ -167,6 +167,28 @@ public sealed class ProcessRunner : IProcessRunner
                 }
             }
 
+            // And then, for a caller whose reader is watching the screen, the window stays up.
+            // Swallowed cancellation on purpose: the clock running out during the linger is the
+            // timeout doing its job, and the kill below is the promise this class makes either way.
+            if (request.Linger > TimeSpan.Zero && !process.HasExited)
+            {
+                try
+                {
+                    await Task.Delay(request.Linger, timeoutSource.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The caller's own cancellation is not the timeout's, and it must still
+                    // propagate - it is the difference between "the launch ran out of time" and
+                    // "the run was cancelled".
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        Kill(process);
+                        throw;
+                    }
+                }
+            }
+
             Kill(process);
         }
 

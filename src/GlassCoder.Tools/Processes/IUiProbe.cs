@@ -19,7 +19,24 @@ public enum UiProbeAction
 /// <param name="Action">What to do.</param>
 /// <param name="Element">The element's automation id or name - in WPF, its <c>x:Name</c>.</param>
 /// <param name="Value">The text to put in, for <see cref="UiProbeAction.Set"/>.</param>
-public sealed record UiProbeStep(UiProbeAction Action, string Element, string? Value);
+public sealed record UiProbeStep(UiProbeAction Action, string Element, string? Value)
+{
+    /// <summary>
+    /// The step as a sentence, for the caption of a highlight somebody is watching.
+    /// <para>
+    /// Not <c>Describe</c>, which renders the step in the model's own notation - <c>Celsius=100</c>
+    /// is exactly right in a report a critic reads back against what was asked for, and exactly
+    /// wrong over a window in a demonstration, where the audience has never seen the notation and
+    /// the whole point is that the screen explains itself.
+    /// </para>
+    /// </summary>
+    public string Narrate() => Action switch
+    {
+        UiProbeAction.Set => $"type “{Value}” into {Element}",
+        UiProbeAction.Invoke => $"click {Element}",
+        _ => $"read {Element}",
+    };
+}
 
 /// <summary>What one step saw.</summary>
 /// <param name="Step">The step, as the model wrote it.</param>

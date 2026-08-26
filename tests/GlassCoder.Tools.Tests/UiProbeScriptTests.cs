@@ -1,4 +1,4 @@
-using GlassCoder.Tools.Processes;
+﻿using GlassCoder.Tools.Processes;
 
 namespace GlassCoder.Tools.Tests;
 
@@ -24,6 +24,21 @@ public sealed class UiProbeScriptTests
         script.Steps[1].ShouldBe(new UiProbeStep(UiProbeAction.Invoke, "Convert", null));
         script.Steps[2].ShouldBe(new UiProbeStep(UiProbeAction.Read, "Fahrenheit", null));
         script.Problem.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// The same three steps for an audience rather than for a critic (workplan task 85). The
+    /// notation is exactly right in a report read back against what was asked for, and exactly
+    /// wrong as a caption over a window in front of people who have never seen it.
+    /// </summary>
+    [Fact]
+    public void A_step_reads_as_a_sentence_when_somebody_is_watching()
+    {
+        UiProbeScript script = UiProbeScript.Parse("Celsius=100; Convert!; Fahrenheit?");
+
+        script.Steps[0].Narrate().ShouldBe("type “100” into Celsius");
+        script.Steps[1].Narrate().ShouldBe("click Convert");
+        script.Steps[2].Narrate().ShouldBe("read Fahrenheit");
     }
 
     [Fact]
