@@ -56,6 +56,18 @@ public sealed record UiProbeReading(string Step, bool Ok, string? Saw, string? P
     public string? Note { get; init; }
 
     /// <summary>
+    /// Whether <see cref="Step"/> is already the whole of the fact, with nothing read back beside
+    /// it - a button, which is identified by its caption and holds nothing else.
+    /// <para>
+    /// The sweep reports a button as <c>the "7" button</c>. Rendered as a read it would be
+    /// <c>the "7" button? → "7"</c>, the caption twice, on a line that is carried in context for
+    /// the rest of the run; rendered as an ordinary step with nothing read back it would claim
+    /// to have typed or clicked, which the sweep never does.
+    /// </para>
+    /// </summary>
+    public bool Stated { get; init; }
+
+    /// <summary>
     /// One line for the launch summary.
     /// <para>
     /// A step that typed says it typed. Rendered as a bare "ok" it reads as a confirmation of what
@@ -66,6 +78,7 @@ public sealed record UiProbeReading(string Step, bool Ok, string? Saw, string? P
     /// </summary>
     public string Describe() => (Ok, Saw) switch
     {
+        (true, null) when Stated => $"{Step}{Noted()}",
         (true, not null) => string.Create(CultureInfo.InvariantCulture, $"{Step} → \"{Saw}\"{Noted()}"),
         (true, null) when Step.EndsWith('!') => $"{Step} clicked{Noted()}",
         (true, null) => $"{Step} (typed, not read back){Noted()}",
@@ -73,6 +86,38 @@ public sealed record UiProbeReading(string Step, bool Ok, string? Saw, string? P
     };
 
     private string Noted() => Note is { Length: > 0 } note ? $" ({note})" : string.Empty;
+}
+
+/// <summary>
+/// What an unasked-for sweep of a window read, and how much of the window that was.
+/// <para>
+/// The count is here because the list is capped and a capped list that does not say so is a wrong
+/// answer rather than a short one. Run <c>a043c983</c> launched a calculator with twenty controls,
+/// the sweep printed the first ten, and three critics refuted 3/3 that the window "does not
+/// include the required buttons" - which is what the report in front of them showed. Twelve steps
+/// followed. The retrospective digest declares every drop it makes; this is the same rule applied
+/// to the one piece of runtime evidence that did not.
+/// </para>
+/// </summary>
+/// <param name="Readings">The controls reported, in tree order, capped.</param>
+/// <param name="Found">How many reportable controls the window has, counted the same way.</param>
+/// <param name="FoundIsFloor">
+/// Whether the count itself stopped early, so the window has at least <paramref name="Found"/>.
+/// </param>
+public sealed record UiSweep(IReadOnlyList<UiProbeReading> Readings, int Found, bool FoundIsFloor = false)
+{
+    /// <summary>A sweep that read nothing.</summary>
+    public static UiSweep Empty { get; } = new([], 0);
+
+    /// <summary>
+    /// The drop, as the words that end a <c>Window:</c> line - and nothing at all when nothing
+    /// was dropped, so a window that fits says exactly what it always said.
+    /// </summary>
+    public string Dropped() => Found <= Readings.Count
+        ? string.Empty
+        : string.Create(
+            CultureInfo.InvariantCulture,
+            $" ({Readings.Count} of {(FoundIsFloor ? "at least " : string.Empty)}{Found} shown)");
 }
 
 /// <summary>
@@ -110,8 +155,8 @@ public interface IUiProbe
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Reads every named text-bearing control in the window, without being asked and without
-    /// touching anything.
+    /// Reads every named text-bearing control in the window and every button, without being
+    /// asked and without touching anything, and says how many there were.
     /// <para>
     /// This is the half of the rung that does not need electing. The probe shipped as an optional
     /// parameter, run <c>dd11ef7c</c> was its first live test, and the model did not reach for it -
@@ -127,7 +172,7 @@ public interface IUiProbe
     /// </summary>
     /// <param name="processId">The process whose window to read.</param>
     /// <param name="cancellationToken">Bounded by the launch that is holding the window open.</param>
-    Task<IReadOnlyList<UiProbeReading>> ReadAllAsync(
+    Task<UiSweep> ReadAllAsync(
         int processId,
         CancellationToken cancellationToken = default);
 }

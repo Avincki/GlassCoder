@@ -330,6 +330,59 @@ public sealed class LaunchAppTests : IDisposable
     }
 
     [Fact]
+    public async Task A_capped_sweep_says_how_much_of_the_window_it_left_out()
+    {
+        // Run a043c983: a calculator with twenty controls, a sweep that printed ten, and three
+        // critics refuting 3/3 that the window "does not include the required buttons" - which
+        // is what a list that does not declare its own cap shows.
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+
+        ToolObservation<LaunchAppResult> observation =
+            await Tool(runner, new StubWindows(true), new StubProbe("0") { WindowHolds = 20 })
+                .LaunchAsync("src/App/App.csproj");
+
+        observation.Summary.ShouldContain("Window: CelsiusTextBox? → \"0\" (1 of 20 shown).");
+    }
+
+    [Fact]
+    public async Task A_sweep_that_read_the_whole_window_adds_nothing()
+    {
+        _workspace.WriteFile("src/App/bin/Debug/net10.0/App.exe", "not really an executable");
+
+        FakeProcessRunner runner = new();
+        runner.EnqueueReady();
+
+        ToolObservation<LaunchAppResult> observation = await Tool(runner, new StubWindows(true), new StubProbe("0"))
+            .LaunchAsync("src/App/App.csproj");
+
+        observation.Summary.ShouldContain("Window: CelsiusTextBox? → \"0\".");
+        observation.Summary.ShouldNotContain("shown)");
+    }
+
+    [Fact]
+    public void A_sweep_whose_count_stopped_early_says_at_least()
+    {
+        UiSweep sweep = new([new UiProbeReading("A?", Ok: true, Saw: "1", Problem: null)], 200, FoundIsFloor: true);
+
+        sweep.Dropped().ShouldBe(" (1 of at least 200 shown)");
+    }
+
+    [Fact]
+    public void A_button_is_stated_as_a_button_and_not_as_something_typed_or_read()
+    {
+        // The same run: <Button Content="7"/> reached the report as `Text#4 → "7"`, a label. A
+        // button is reported as what it is, once, and never in the words of a step that typed.
+        UiProbeReading button = new("the \"7\" button", Ok: true, Saw: null, Problem: null) { Stated = true };
+        UiProbeReading clipped = button with { Note = "outside the window" };
+
+        button.Describe().ShouldBe("the \"7\" button");
+        clipped.Describe().ShouldBe("the \"7\" button (outside the window)");
+    }
+
+    [Fact]
     public async Task Asking_a_question_does_not_switch_the_sweep_off()
     {
         // Run 457867c7 typed into one box at steps 35-37 and never looked at the rest of a window
@@ -984,16 +1037,21 @@ public sealed class LaunchAppTests : IDisposable
         /// <summary>The process an unasked-for sweep was pointed at, or zero if none happened.</summary>
         public int SweptProcessId { get; private set; }
 
-        public Task<IReadOnlyList<UiProbeReading>> ReadAllAsync(
+        /// <summary>How many controls the window is said to have; the sweep reports only its one.</summary>
+        public int WindowHolds { get; init; } = 1;
+
+        public Task<UiSweep> ReadAllAsync(
             int processId, CancellationToken cancellationToken = default)
         {
             SweptProcessId = processId;
             journal?.Add("swept");
 
-            return Task.FromResult<IReadOnlyList<UiProbeReading>>(
+            return Task.FromResult(
                 readsBack is null
-                    ? []
-                    : [new UiProbeReading("CelsiusTextBox?", Ok: true, Saw: readsBack, Problem: null)]);
+                    ? UiSweep.Empty
+                    : new UiSweep(
+                        [new UiProbeReading("CelsiusTextBox?", Ok: true, Saw: readsBack, Problem: null)],
+                        WindowHolds));
         }
 
         public Task<IReadOnlyList<UiProbeReading>> RunAsync(
@@ -1027,7 +1085,7 @@ public sealed class LaunchAppTests : IDisposable
             int processId, IReadOnlyList<UiProbeStep> steps, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("the automation client fell over");
 
-        public Task<IReadOnlyList<UiProbeReading>> ReadAllAsync(
+        public Task<UiSweep> ReadAllAsync(
             int processId, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("the automation client fell over");
     }

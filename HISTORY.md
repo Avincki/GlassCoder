@@ -9,6 +9,71 @@ do, because those are what a later session cannot cheaply rediscover.
 
 ---
 
+## 2026-12-13 — Three more things the harness knew, and the first run on Qwen4
+
+**Shipped.** The three ticked actions of `docs/retrospectives/retro-20261213-185721.md`, taken on run
+`a043c983` - a GlassCoder run with `Qwen/Qwen4-35B-A3B-FP8` as the worker - plus one fix that the
+same day's Qwen4 runs asked for.
+
+- **`sweep-declares-what-it-dropped`.** `IUiProbe.ReadAllAsync` returns a `UiSweep`: the capped
+  readings and how many reportable controls the window has. A `Window:` line that was capped ends
+  `(10 of 20 shown)`; one that was not says exactly what it always said. The same declaration is on
+  the list a refused probe step offers.
+- **`sweep-names-the-control-kind`.** The walk takes `ControlType.Button` as well as Edit and Text,
+  and a button is stated rather than read: `the "7" button`, or `the "7" button (SevenButton)` when
+  the application named it. The critic prompt's "labels and box values alike" now names buttons and
+  says what a `(10 of 20 shown)` line does and does not establish.
+- **`digest-carries-the-clock`.** The retrospective digest prints `- Elapsed:` on the run header,
+  the step's wall clock on its heading, and a tool call's duration where it took a second or more.
+  No new field: `RunRecord.ElapsedMs`, `StepRecord.StepLatencyMs` and `ToolCallRecord.DurationMs`
+  were all already on disk.
+- **A tool with no parameters drops what arrives with it.** See below.
+
+**Decided**
+
+- **The cap stays at ten.** The retrospective says to prefer declaring over raising, and with
+  buttons in the swept set the cap now binds on any window with a keypad: the calculator reports
+  two text controls and eight of its eighteen buttons. That is the intended trade - the line is
+  carried in context for the rest of the run - but it does mean a critic still cannot *see* the
+  other ten; it is only told they exist. If critics go on refuting over the part not shown, the
+  next move is the cap, not the wording.
+- **The count walks past the cap, to 200.** Counting is a round trip per control inside a launch
+  timeout, so it is bounded, and a window past the bound is reported as "at least 200".
+- **A button inside a button's caption is skipped, and so is the window's own furniture.** WPF
+  exposes `<Button Content="7"/>` as a Button holding a Text; walking both would print every key
+  twice. Buttons whose parent is a title bar, scroll bar, combo box, spinner, slider or split
+  button are not the application's and are not reported. This list is from reading the UI
+  Automation tree of one WPF window, not from a survey - a toolkit that parents its chrome
+  differently will print some.
+- **Everything the sweep prints for a button is accepted back.** The first live check printed
+  `the "7" button (SevenButton)` and then refused `the "7" button!`, which is the open loop run
+  `457867c7` paid four steps for. A button answers to its name, its caption form, and the two
+  together.
+- **A run with no run record sums its steps and says so.** The sum leaves out whatever ran between
+  steps, so it is labelled rather than passed off as the run's clock.
+
+**The Qwen4 worker, and what it does to a tool that takes nothing**
+
+Measured against the Spark (`vllm 0.1.dev26393+gf247de72b`), ten requests per cell, one parameterless
+tool: with `parallel_tool_calls: false` and a non-strict schema the server returns an invented
+argument ten times in ten (`solution_path`, `solution_name`, `dto`); with the flag unset, or with a
+strict schema, it returns `{}` ten in ten. A run of the same goal on the same day opened with `list_projects(dummy)`
+and `list_projects(path)`, each refused with the hint "Its parameters are: ." - a refusal with nothing
+in it to correct towards. `ToolRegistry.NormalizeArguments` now drops arguments sent to a tool that
+declares none: such a call can only mean one thing. Tools with parameters refuse unknown names
+exactly as before.
+
+**Open**
+
+- **Is `StrictToolSchemas` reaching the wire?** The worker role has it on, and a strict schema
+  does not show the invented argument, yet the run showed it. That points at the flag not arriving
+  at the server. Not confirmed - nobody has captured a request.
+- **`Reasoning.Level = Medium` is an HTTP 400 on this server** (accepted: `xhigh`, `high`, `low`,
+  `off`). `Off` is honoured. The `--arms reasoning` ablation will fail on its Medium arm.
+- The seven unticked actions of the same retrospective, the probe step cap first among them.
+
+---
+
 ## 2026-08-26 — The supervisor, built up from the pause
 
 **Shipped.** Workplan tasks 89–96, from

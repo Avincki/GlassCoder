@@ -189,6 +189,21 @@ public sealed class ToolRegistryTests
     }
 
     [Fact]
+    public async Task Arguments_sent_to_a_tool_that_takes_none_are_dropped_not_refused()
+    {
+        // Qwen4's first GlassCoder run: list_projects(dummy), refused; list_projects(path),
+        // refused; the hint read "Its parameters are: ." and the run never left step one.
+        ToolRegistry registry = new([new WellFormedTools()]);
+
+        ToolInvocation invocation = await registry.InvokeAsync(
+            new FunctionCallContent("cc", "fails", new Dictionary<string, object?> { ["dummy"] = "" }));
+
+        invocation.Status.ShouldNotBe(ToolCallStatus.InvalidArguments);
+        Json(invocation.Result).GetProperty("error").GetProperty("code").GetString()
+            .ShouldBe(ToolErrorCodes.NotFound, customMessage: "the tool itself must have run");
+    }
+
+    [Fact]
     public async Task A_known_argument_alias_is_rewritten_and_honoured()
     {
         using TempWorkspace workspace = new();

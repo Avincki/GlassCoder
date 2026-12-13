@@ -456,7 +456,10 @@ public sealed class CriticPanel : ICriticPanel
                 "evidence cannot support the claim. " +
                 "The worker can produce this evidence: builds, test runs, file contents, static checks, " +
                 "and it can launch the application - which reports whether a window appeared and reads " +
-                "back the text that window is showing, labels and box values alike. It cannot judge " +
+                "back the text that window is showing: labels, box values and buttons, each button named " +
+                "as one. A 'Window:' line ending '(10 of 20 shown)' lists only part of the window - the " +
+                "rest was there and not listed, so a control missing from such a line is not evidence " +
+                "it is missing from the window. It cannot judge " +
                 "pixels, layout or clipping, so the absence of *visual* proof is never, by itself, " +
                 "grounds to refute; the absence of a *launch*, for a goal about a running application, " +
                 "is. When the evidence carries a 'Window:' or 'Probe:' line, judge those values against " +

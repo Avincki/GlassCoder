@@ -118,6 +118,12 @@ public sealed class CriticPanelTests
         // outgrown, so what is pinned now is the boundary that is still true.
         prompts.ShouldAllBe(p => !p.Contains("cannot launch the application", StringComparison.Ordinal));
         prompts.ShouldAllBe(p => p.Contains("reads back the text", StringComparison.Ordinal));
+
+        // Run a043c983: the prompt promised "labels and box values alike", the two categories a
+        // button is in neither of, and said nothing about a list that stops at ten. Three critics
+        // then refuted that a calculator's window held its buttons.
+        prompts.ShouldAllBe(p => p.Contains("each button named as one", StringComparison.Ordinal));
+        prompts.ShouldAllBe(p => p.Contains("is not evidence it is missing from the window", StringComparison.Ordinal));
         prompts.ShouldAllBe(p => p.Contains("cannot judge pixels, layout or clipping", StringComparison.Ordinal));
         prompts.ShouldAllBe(p => p.Contains("never, by itself, grounds to refute", StringComparison.Ordinal));
 

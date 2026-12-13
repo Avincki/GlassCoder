@@ -695,6 +695,7 @@ public static class RetrospectiveTranscript
     /// <param name="Reasoning">What it was asked to think and what it thought, from <see cref="ReasoningInUse"/>; null when nothing says.</param>
     /// <param name="Ledger">What the run executed, counted, from <see cref="RunRecord.Ledger"/>; null when the run recorded none.</param>
     /// <param name="Supervised">Whether a trajectory watcher could interrupt it - part of which arm it was.</param>
+    /// <param name="Elapsed">Wall clock for the run, as a sentence; null when nothing timed it.</param>
     private sealed record RunHeader(
         string RunId,
         string TaskId,
@@ -705,7 +706,8 @@ public static class RetrospectiveTranscript
         IReadOnlyList<ModelInUse> Models,
         string? Reasoning = null,
         string? Ledger = null,
-        bool Supervised = false);
+        bool Supervised = false,
+        string? Elapsed = null);
 
     /// <summary>
     /// What is known about one run, from whichever record carries it: the request for the run the
@@ -717,6 +719,15 @@ public static class RetrospectiveTranscript
     {
         IReadOnlyList<ModelInUse> models = ModelsInUse(steps);
         string? reasoning = ReasoningInUse(steps);
+
+        // The clock, from the record that timed the whole run, or failing that from the steps -
+        // and said to be from the steps, because their sum leaves out whatever ran between them.
+        // Every one of these has been on disk since task 20; run a043c983's code reviewer opened
+        // by refusing to invent a speed figure for a run whose every latency was recorded.
+        double stepsMs = steps.Sum(s => s.StepLatencyMs);
+        string? elapsed = record is { ElapsedMs: > 0 }
+            ? Clock(record.ElapsedMs)
+            : stepsMs > 0 ? $"{Clock(stepsMs)} (summed over its steps; no run record timed it)" : null;
 
         if (request is not null)
         {
@@ -738,14 +749,15 @@ public static class RetrospectiveTranscript
                 // and the steps it was counted from carry a redacted, capped copy of the
                 // observations rather than the flags.
                 record?.Ledger,
-                record?.Supervised ?? false);
+                record?.Supervised ?? false,
+                elapsed);
         }
 
         if (record is not null)
         {
             return new RunHeader(
                 runId, record.TaskId, record.StopReason, record.Steps, record.TotalTokens, record.Goal, models,
-                reasoning, record.Ledger, record.Supervised);
+                reasoning, record.Ledger, record.Supervised, elapsed);
         }
 
         return new RunHeader(
@@ -759,7 +771,24 @@ public static class RetrospectiveTranscript
             steps.Sum(s => s.TotalTokens ?? 0),
             null,
             models,
-            reasoning);
+            reasoning,
+            Elapsed: elapsed);
+    }
+
+    /// <summary>
+    /// A duration the way a person says one: <c>16.6s</c> under a minute, <c>12m 04s</c> over,
+    /// and milliseconds under a second so a fast step does not read as <c>0.0s</c>.
+    /// </summary>
+    private static string Clock(double milliseconds)
+    {
+        TimeSpan span = TimeSpan.FromMilliseconds(milliseconds);
+        return span.TotalSeconds < 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{milliseconds:F0}ms")
+            : span.TotalSeconds < 60
+            ? string.Create(CultureInfo.InvariantCulture, $"{span.TotalSeconds:F1}s")
+            : span.TotalHours < 1
+                ? string.Create(CultureInfo.InvariantCulture, $"{span.Minutes}m {span.Seconds:D2}s")
+                : string.Create(CultureInfo.InvariantCulture, $"{(int)span.TotalHours}h {span.Minutes:D2}m {span.Seconds:D2}s");
     }
 
     /// <summary>
@@ -859,6 +888,11 @@ public static class RetrospectiveTranscript
         text.AppendLine(CultureInfo.InvariantCulture, $"- Stopped: {run.Stopped}");
         text.AppendLine(CultureInfo.InvariantCulture, $"- Steps: {run.Steps}");
         text.AppendLine(CultureInfo.InvariantCulture, $"- Tokens: {run.Tokens:N0}");
+
+        if (!string.IsNullOrWhiteSpace(run.Elapsed))
+        {
+            text.AppendLine(CultureInfo.InvariantCulture, $"- Elapsed: {run.Elapsed}");
+        }
 
         if (run.Models.Count > 0)
         {
@@ -1245,6 +1279,8 @@ public static class RetrospectiveTranscript
     /// </param>
     private static string RenderStep(StepRecord step, ref List<PlanItem>? plan, bool nameModel = false)
     {
+        const double SlowToolCallMs = 1000;
+
         StringBuilder text = new();
 
         // The model is on the heading only where the run had more than one to tell apart. The
@@ -1253,9 +1289,13 @@ public static class RetrospectiveTranscript
         string? named = string.IsNullOrWhiteSpace(step.ModelCheckpoint) ? step.ModelId : step.ModelCheckpoint;
         string model = nameModel && !string.IsNullOrWhiteSpace(named) ? $" · {named}" : string.Empty;
 
+        // The clock last, so the heading still starts the way every reader of it expects. Wall
+        // clock for the whole step - model and tools - which is what the operator waited.
+        string took = step.StepLatencyMs > 0 ? $" · {Clock(step.StepLatencyMs)}" : string.Empty;
+
         text.AppendLine(
             CultureInfo.InvariantCulture,
-            $"#### Step {step.StepIndex} · {step.Role}{model} · {step.Outcome}");
+            $"#### Step {step.StepIndex} · {step.Role}{model} · {step.Outcome}{took}");
 
         if (!string.IsNullOrWhiteSpace(step.ResponseText))
         {
@@ -1268,8 +1308,12 @@ public static class RetrospectiveTranscript
         {
             string mark = call.Parsed && call.Status is "Succeeded" ? "ok" : call.Status;
             string detail = call.Summary ?? call.Error ?? string.Empty;
+
+            // Only where the tool is where the time went. Five launches in a row read as five
+            // lines; at 16.6s each they are 83 seconds, and that is the fact that was missing.
+            string spent = call.DurationMs >= SlowToolCallMs ? $"({Clock(call.DurationMs)}) " : string.Empty;
             text.AppendLine(CultureInfo.InvariantCulture,
-                $"- `{call.Name}` [{mark}] {OneLine(detail, 300)}");
+                $"- `{call.Name}` [{mark}] {spent}{OneLine(detail, 300)}");
 
             // The failure detail, unless the line above is already the same sentence - which it is
             // for every observation Observation.Fail produces, where the error is the summary with

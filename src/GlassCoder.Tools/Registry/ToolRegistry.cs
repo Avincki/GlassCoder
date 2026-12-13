@@ -309,7 +309,8 @@ public sealed class ToolRegistry : IToolRegistry
     /// <summary>
     /// The supplied arguments checked against the function's schema: aliased names rewritten,
     /// integer values coerced from the shapes models send, unknown names refused with the real
-    /// parameter list. Null when nothing needed changing.
+    /// parameter list - except on a tool with no parameters, where they are dropped. Null when
+    /// nothing needed changing.
     /// </summary>
     private static NormalizedArguments? NormalizeArguments(
         string toolName, AIFunction function, IDictionary<string, object?> supplied)
@@ -326,6 +327,15 @@ public sealed class ToolRegistry : IToolRegistry
         foreach (JsonProperty property in properties.EnumerateObject())
         {
             known[property.Name] = property.Value;
+        }
+
+        // A tool that takes nothing can only mean one thing, so whatever arrives with it is
+        // dropped, not refused. Qwen4 fills an empty argument object with a placeholder -
+        // list_projects(dummy), then list_projects(path) - and the refusal's hint, an empty
+        // parameter list, gave it nothing to correct towards: it looped on the first step.
+        if (known.Count == 0)
+        {
+            return new NormalizedArguments(new Dictionary<string, object?>(StringComparer.Ordinal), null, null);
         }
 
         Dictionary<string, object?>? rewritten = null;

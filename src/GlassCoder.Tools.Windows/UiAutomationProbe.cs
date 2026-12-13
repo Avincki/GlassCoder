@@ -46,6 +46,13 @@ public sealed class UiAutomationProbe : IUiProbe
     private const int MaxAddressable = 60;
 
     /// <summary>
+    /// How far the sweep counts past what it prints, so it can say how much it left out. Bounded
+    /// because every control counted is a round trip to another process inside a launch timeout;
+    /// a window with more than this is reported as having at least this many.
+    /// </summary>
+    private const int MaxCounted = 200;
+
+    /// <summary>
     /// A beat after typing, before anything is read.
     /// <para>
     /// A WPF binding with the default <c>UpdateSourceTrigger</c> does not commit until the box
@@ -106,33 +113,38 @@ public sealed class UiAutomationProbe : IUiProbe
     }
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<UiProbeReading>> ReadAllAsync(
+    public Task<UiSweep> ReadAllAsync(
         int processId, CancellationToken cancellationToken = default) =>
-        Task.Run<IReadOnlyList<UiProbeReading>>(() => ReadAll(processId, cancellationToken), cancellationToken);
+        Task.Run(() => ReadAll(processId, cancellationToken), cancellationToken);
 
     /// <summary>
-    /// Every named text-bearing control, in tree order, capped.
+    /// Every named text-bearing control and every button, in tree order, capped - and how many
+    /// there were before the cap.
     /// <para>
     /// Edit and Text are the two control types that carry what a user reads: a WPF TextBox answers
-    /// to the first, a TextBlock or Label to the second. The cap is what keeps a window with a
-    /// hundred labels from writing a hundred lines into every subsequent step's context - this
-    /// string is carried for the rest of the run.
+    /// to the first, a TextBlock or Label to the second. Button is what a user presses, and is
+    /// reported as one. The cap is what keeps a window with a hundred labels from writing a
+    /// hundred lines into every subsequent step's context - this string is carried for the rest of
+    /// the run - and the count is what keeps the cap from being read as the window.
     /// </para>
     /// </summary>
-    private List<UiProbeReading> ReadAll(int processId, CancellationToken cancellationToken)
+    private UiSweep ReadAll(int processId, CancellationToken cancellationToken)
     {
         List<UiProbeReading> readings = [];
 
         AutomationElement? window = FindWindow(processId, cancellationToken);
         if (window is null)
         {
-            return readings;
+            return UiSweep.Empty;
         }
 
         if (TextBearing(window, _logger) is not { } found)
         {
-            return readings;
+            return UiSweep.Empty;
         }
+
+        // Walked past the cap, so the drop can be declared rather than merely made.
+        List<Labelled> walked = Walk(found, MaxCounted, cancellationToken);
 
         Rect windowBounds = Bounds(window);
         bool presenting = Presenting;
@@ -142,7 +154,7 @@ public sealed class UiAutomationProbe : IUiProbe
             Raise(window);
         }
 
-        foreach (Labelled labelled in Walk(found, MaxReadBack, cancellationToken))
+        foreach (Labelled labelled in walked.Take(MaxReadBack))
         {
             // The sweep is the half of the rung that does not need electing, and on a launch
             // nobody asked to drive it is the *only* thing that happens - so when somebody is
@@ -150,7 +162,10 @@ public sealed class UiAutomationProbe : IUiProbe
             // holds beside it, which is the fact the sweep exists to report.
             if (presenting)
             {
-                Illuminate(labelled.Label + " shows “" + labelled.Value + "”", labelled.Element, SpotlightKind.Reading);
+                Illuminate(
+                    labelled.Button ? labelled.Stated() : labelled.Label + " shows “" + labelled.Value + "”",
+                    labelled.Element,
+                    SpotlightKind.Reading);
                 Pause(PresentationMode.Glance, cancellationToken);
             }
 
@@ -159,10 +174,12 @@ public sealed class UiAutomationProbe : IUiProbe
             // nothing but text - run 29356042 was warned at step 7, launched three times at 19-21
             // with the window in front of it, and never answered the warning. A rectangle is a
             // measurement, not a judgement about the design.
-            readings.Add(new UiProbeReading($"{labelled.Label}?", Ok: true, Saw: labelled.Value, Problem: null)
-            {
-                Note = OutsideWindow(labelled.Element, windowBounds),
-            });
+            string? note = OutsideWindow(labelled.Element, windowBounds);
+
+            // A button is stated, not read: its caption is its identity and it holds nothing else.
+            readings.Add(labelled.Button
+                ? new UiProbeReading(labelled.Stated(), Ok: true, Saw: null, Problem: null) { Note = note, Stated = true }
+                : new UiProbeReading($"{labelled.Label}?", Ok: true, Saw: labelled.Value, Problem: null) { Note = note });
         }
 
         if (presenting)
@@ -172,11 +189,11 @@ public sealed class UiAutomationProbe : IUiProbe
             _spotlight?.Hide();
         }
 
-        return readings;
+        return new UiSweep(readings, walked.Count, FoundIsFloor: walked.Count >= MaxCounted);
     }
 
     /// <summary>
-    /// The window's text-bearing controls, each with the best identity it offers, in tree order.
+    /// The window's text-bearing controls and buttons, each with the best identity it offers, in tree order.
     /// <para>
     /// One walk, two callers, and that is the point. The sweep prints these identities and the
     /// prober accepts them back, so a window that names nothing can still be driven. Run
@@ -206,11 +223,42 @@ public sealed class UiAutomationProbe : IUiProbe
             try
             {
                 AutomationElement element = found[index];
-                bool isText = Equals(element.Current.ControlType, ControlType.Text);
+                ControlType type = element.Current.ControlType;
+                bool isText = Equals(type, ControlType.Text);
+                bool isButton = Equals(type, ControlType.Button);
+
+                if (isText || isButton)
+                {
+                    ControlType? parent = ParentType(element);
+
+                    // A button's caption is the button. WPF exposes <Button Content="7"/> as a
+                    // Button with a Text inside it, and until buttons were walked that Text was
+                    // all the sweep saw: "Text#4 → 7", the shape of a label, which is how three
+                    // critics in run a043c983 came to read a keypad as a column of numbers.
+                    if (isText && Equals(parent, ControlType.Button))
+                    {
+                        continue;
+                    }
+
+                    // And the window's own furniture is not the application's: the title bar's
+                    // minimise, maximise and close, a scroll bar's arrows, a combo box's drop-down.
+                    if (isButton && IsChrome(parent))
+                    {
+                        continue;
+                    }
+                }
+
                 string label = element.Current.AutomationId;
                 string value = Read(element);
+                bool named = !string.IsNullOrEmpty(label);
 
-                if (string.IsNullOrEmpty(label))
+                if (isButton && !named && value.Length > 0)
+                {
+                    // By what it says and what it is. Find resolves a bare caption by accessible
+                    // name already, so the button was always addressable; this is the reporting.
+                    label = $"the \"{value}\" button";
+                }
+                else if (!named)
                 {
                     // A static label with no text is not a fact. An *editable* box with no text is
                     // both a fact and the most important address in the window: it is what a fresh
@@ -235,7 +283,7 @@ public sealed class UiAutomationProbe : IUiProbe
                 }
 
                 preceding = isText && value.Length > 0 ? value : preceding;
-                walked.Add(new Labelled(label, value, element));
+                walked.Add(new Labelled(label, value, element) { Button = isButton, Named = named });
             }
             catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException)
             {
@@ -304,7 +352,7 @@ public sealed class UiAutomationProbe : IUiProbe
         }
     }
 
-    /// <summary>Every text-bearing control the window has, for addressing and for reporting.</summary>
+    /// <summary>Every text-bearing control and button the window has, for addressing and for reporting.</summary>
     private static AutomationElementCollection? TextBearing(AutomationElement window, ILogger logger)
     {
         try
@@ -313,7 +361,8 @@ public sealed class UiAutomationProbe : IUiProbe
                 TreeScope.Descendants,
                 new OrCondition(
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)));
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)));
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException)
         {
@@ -322,7 +371,64 @@ public sealed class UiAutomationProbe : IUiProbe
         }
     }
 
-    private sealed record Labelled(string Label, string Value, AutomationElement Element);
+    /// <summary>
+    /// What kind of control this one sits inside, or null when that cannot be read - which is
+    /// treated as "nothing special", so a tree that will not answer costs no control its place.
+    /// </summary>
+    /// <summary>One control as an address on offer: what to call it, and what it holds.</summary>
+    private static string Offered(Labelled labelled) =>
+        labelled.Button ? labelled.Stated() : $"{labelled.Label}=\"{labelled.Value}\"";
+
+    private static ControlType? ParentType(AutomationElement element)
+    {
+        try
+        {
+            return TreeWalker.ControlViewWalker.GetParent(element)?.Current.ControlType;
+        }
+        catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a button under this parent is part of a control rather than a control.</summary>
+    private static bool IsChrome(ControlType? parent) =>
+        Equals(parent, ControlType.TitleBar) || Equals(parent, ControlType.ScrollBar) ||
+        Equals(parent, ControlType.ComboBox) || Equals(parent, ControlType.Spinner) ||
+        Equals(parent, ControlType.Slider) || Equals(parent, ControlType.SplitButton);
+
+    private sealed record Labelled(string Label, string Value, AutomationElement Element)
+    {
+        /// <summary>Whether this is something to press rather than something to read.</summary>
+        public bool Button { get; init; }
+
+        /// <summary>Whether <see cref="Label"/> is a name the application gave it.</summary>
+        public bool Named { get; init; }
+
+        /// <summary>
+        /// A button as a statement: <c>the "7" button</c>, with the name it answers to beside it
+        /// when it has one - <c>the "7" button (SevenButton)</c> - and by that name alone when it
+        /// carries no caption. An unnamed, uncaptioned one is already <c>Button#12</c>.
+        /// </summary>
+        /// <summary>
+        /// Whether <paramref name="name"/> is one of the things the sweep calls this control. A
+        /// named button is printed as <c>the "7" button (SevenButton)</c>, so it answers to that,
+        /// to <c>the "7" button</c>, and to its name - anything printed is accepted back, which
+        /// is the loop run 457867c7 paid four steps to have closed.
+        /// </summary>
+        public bool AnswersTo(string name) =>
+            string.Equals(Label, name, StringComparison.OrdinalIgnoreCase) ||
+            (Button && Value.Length > 0 &&
+             (string.Equals(Stated(), name, StringComparison.OrdinalIgnoreCase) ||
+              string.Equals($"the \"{Value}\" button", name, StringComparison.OrdinalIgnoreCase)));
+
+        public string Stated() => (Named, Value.Length > 0) switch
+        {
+            (true, true) => $"the \"{Value}\" button ({Label})",
+            (true, false) => $"the button {Label}",
+            _ => Label,
+        };
+    }
 
     private List<UiProbeReading> Run(int processId, IReadOnlyList<UiProbeStep> steps, CancellationToken cancellationToken)
     {
@@ -611,7 +717,7 @@ public sealed class UiAutomationProbe : IUiProbe
 
         List<Labelled> walked = Walk(found2, MaxAddressable, cancellationToken);
         List<Labelled> matches =
-            [.. walked.Where(l => string.Equals(l.Label, name, StringComparison.OrdinalIgnoreCase))];
+            [.. walked.Where(l => l.AnswersTo(name))];
 
         return matches.Count switch
         {
@@ -624,7 +730,10 @@ public sealed class UiAutomationProbe : IUiProbe
             _ => (null, walked.Count == 0
                 ? "no element by that name"
                 : $"no element by that name; the window offers " +
-                  string.Join(", ", walked.Take(MaxReadBack).Select(l => $"{l.Label}=\"{l.Value}\""))),
+                  string.Join(", ", walked.Take(MaxReadBack).Select(Offered)) +
+                  (walked.Count > MaxReadBack
+                      ? string.Create(CultureInfo.InvariantCulture, $" ({MaxReadBack} of {walked.Count} shown)")
+                      : string.Empty)),
         };
     }
 

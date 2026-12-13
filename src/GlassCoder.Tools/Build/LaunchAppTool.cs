@@ -226,7 +226,7 @@ public sealed class LaunchAppTool : IToolSet
         // way to the summary: one drove the application, the other only looked at it. They are two
         // lists for the same reason, and both are now collected on every launch.
         List<UiProbeReading> readings = [];
-        List<UiProbeReading> swept = [];
+        UiSweep swept = UiSweep.Empty;
 
         bool asked = script.Steps.Count > 0;
         bool canProbe = _probe is not null && watched;
@@ -305,7 +305,7 @@ public sealed class LaunchAppTool : IToolSet
                         // switch it off, so the whole window went unread on exactly the launches
                         // where it had just been changed: run 457867c7 typed into one box at steps
                         // 35-37 and never looked at the rest of a window it had rewritten twice.
-                        swept.AddRange(await _probe!.ReadAllAsync(processId, token).ConfigureAwait(false));
+                        swept = await _probe!.ReadAllAsync(processId, token).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
@@ -373,7 +373,7 @@ public sealed class LaunchAppTool : IToolSet
         bool droveIt = asked && (readings.Any(r => r.Saw is not null) || InputSent(script, readings));
         payload = payload with { DroveInput = droveIt };
 
-        string hedge = (droveIt, swept.Count > 0) switch
+        string hedge = (droveIt, swept.Readings.Count > 0) switch
         {
             (true, true) => ", and this is the whole window after that input.",
             (true, false) => ".",
@@ -518,14 +518,18 @@ public sealed class LaunchAppTool : IToolSet
         bool asked,
         UiProbeScript script,
         IReadOnlyList<UiProbeReading> readings,
-        IReadOnlyList<UiProbeReading> swept,
+        UiSweep swept,
         bool showedWindow,
         bool watched)
     {
         string complaint = script.Problem is null ? string.Empty : $" The probe was only partly read: {script.Problem}.";
-        string window = swept.Count == 0
+
+        // With what was left out, when anything was. The sweep is capped, and a capped list that
+        // does not say so reads as the whole window: run a043c983's critics refuted 3/3 over ten
+        // of twenty controls, and on the line in front of them they were right.
+        string window = swept.Readings.Count == 0
             ? string.Empty
-            : $" Window: {string.Join("; ", swept.Select(r => r.Describe()))}.";
+            : $" Window: {string.Join("; ", swept.Readings.Select(r => r.Describe()))}{swept.Dropped()}.";
 
         // The sweep first, always. It is evidence about the product; the probe line is a record of
         // what was asked for, and at step 19 of run 29356042 a probe for a name that does not exist
@@ -537,7 +541,7 @@ public sealed class LaunchAppTool : IToolSet
             return $"{window} Probe: {string.Join("; ", readings.Select(r => r.Describe()))}.{complaint}";
         }
 
-        if (swept.Count > 0)
+        if (swept.Readings.Count > 0)
         {
             return $"{window}{complaint}";
         }

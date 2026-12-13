@@ -118,6 +118,73 @@ public sealed class RetrospectiveDigestTests
         succeeded.ShouldNotContain("nothing worth carrying");
     }
 
+    // ── The clock (run a043c983) ──
+    //
+    // RunRecord.ElapsedMs, StepRecord.StepLatencyMs and ToolCallRecord.DurationMs are all
+    // required and all on disk, and the digest rendered none of them: the code reviewer of that
+    // run opened by refusing to invent a speed figure, and reconstructed one from token counts.
+
+    [Fact]
+    public void The_run_header_and_each_step_carry_the_wall_clock_already_recorded()
+    {
+        StepRecord step = Timed(stepMs: 16_600, new ToolCallRecord(
+            "call-1", "launch_app", null, "Succeeded", true, 16_200, null, null, "It runs and renders."));
+
+        string digest = RetrospectiveTranscript.Render(
+            [step],
+            new RetrospectiveRequest("run-1") { StopReason = "Completed", Steps = 1 },
+            runs: [Run("run-1", elapsedMs: 724_000)]);
+
+        digest.ShouldContain("- Elapsed: 12m 04s");
+        digest.ShouldContain("#### Step 4 · worker · continued · 16.6s");
+        digest.ShouldContain("- `launch_app` [ok] (16.2s) It runs and renders.");
+    }
+
+    [Fact]
+    public void A_fast_tool_call_is_not_timed_and_a_run_with_no_record_says_where_its_clock_came_from()
+    {
+        StepRecord step = Timed(stepMs: 2_500, new ToolCallRecord(
+            "call-1", "glob", null, "Succeeded", true, 12, null, null, "3 files."));
+
+        string digest = RetrospectiveTranscript.Render(
+            [step], new RetrospectiveRequest("run-1") { StopReason = "Completed", Steps = 1 });
+
+        digest.ShouldContain("- `glob` [ok] 3 files.");
+        digest.ShouldContain("- Elapsed: 2.5s (summed over its steps; no run record timed it)");
+    }
+
+    private static StepRecord Timed(double stepMs, ToolCallRecord call) => new()
+    {
+        RunId = "run-1",
+        TaskId = "desktop",
+        StepIndex = 4,
+        Role = "worker",
+        StartedAt = DateTimeOffset.UnixEpoch,
+        Prompt = [],
+        ToolCalls = [call],
+        ModelLatencyMs = 1,
+        StepLatencyMs = stepMs,
+        Outcome = "continued",
+    };
+
+    private static RunRecord Run(string runId, double elapsedMs) => new()
+    {
+        RunId = runId,
+        TaskId = "desktop",
+        Role = "worker",
+        StartedAt = DateTimeOffset.UnixEpoch,
+        CompletedAt = DateTimeOffset.UnixEpoch.AddMinutes(13),
+        StopReason = "Completed",
+        Steps = 1,
+        InputTokens = 100,
+        OutputTokens = 20,
+        TotalTokens = 120,
+        EstimatedCostUsd = 0m,
+        ElapsedMs = elapsedMs,
+        ToolCallsTotal = 1,
+        ToolCallsValid = 1,
+    };
+
     private static string Render(ToolCallRecord call) =>
         RetrospectiveTranscript.Render(
             [
