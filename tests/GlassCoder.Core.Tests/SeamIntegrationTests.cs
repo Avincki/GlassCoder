@@ -355,6 +355,33 @@ public sealed class SeamIntegrationTests : IDisposable
         request.TryGetProperty("chat_template_kwargs", out _).ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task The_supervisors_schema_reaches_the_wire_as_a_standard_response_format()
+    {
+        // A server that has dropped guided_json ignores it without a word, and the call comes back
+        // unconstrained and looking fine. response_format is the field every OpenAI-shaped server
+        // reads, so it is the one whose presence in the body is pinned here.
+        _server.EnqueueText("""{"verdict":"CONTINUE","reason":"fine"}""");
+
+        using ServiceProvider provider = BuildProvider(settings: new Dictionary<string, string?>
+        {
+            ["GlassCoder:Models:Roles:supervisor:Endpoint"] = _server.Endpoint,
+            ["GlassCoder:Models:Roles:supervisor:ModelAlias"] = "supervisor",
+        });
+
+        await provider.GetRequiredService<GlassCoder.Core.Supervision.ISupervisor>().DeliberateAsync(
+            new GlassCoder.Core.Supervision.SupervisorRequest(
+                "run-1", 12, GlassCoder.Core.Supervision.SupervisionTrigger.SameError, "step  call"),
+            default);
+
+        JsonElement format = _server.Request(0).GetProperty("response_format");
+        format.GetProperty("type").GetString().ShouldBe("json_schema");
+
+        JsonElement schema = format.GetProperty("json_schema");
+        schema.GetProperty("name").GetString().ShouldBe("glasscoder_supervisor");
+        schema.GetProperty("schema").GetProperty("properties").TryGetProperty("verdict", out _).ShouldBeTrue();
+    }
+
     private ServiceProvider BuildProvider(string? endpoint = null, IDictionary<string, string?>? settings = null)
     {
         // A real endpoint if one is configured, otherwise the socket-level fake.
